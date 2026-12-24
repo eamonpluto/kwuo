@@ -95,12 +95,15 @@ p = pathlib.Path(sys.argv[1])
 text = p.read_text()
 
 source_hook = '''
-# Kwuo override: replace /data/data/com.termux references in source before compilation
+# Kwuo override: replace com.termux and /data/data/com.termux references in source before configure/compilation
 termux_step_post_get_source() {
-	echo "Kwuo: scanning termux-tools source for /data/data/com.termux"
-	grep -rn "/data/data/com.termux" "$TERMUX_PKG_SRCDIR" || true
+	echo "Kwuo: scanning termux-tools source for com.termux"
+	grep -rn "com\.termux" "$TERMUX_PKG_SRCDIR" || true
 	find "$TERMUX_PKG_SRCDIR" -type f -exec grep -Il "/data/data/com.termux" {} + | while read -r f; do
-		sed -i "s|/data/data/com\\.termux|${TERMUX_APP__DATA_DIR}|g" "$f"
+		sed -i "s|/data/data/com\.termux|${TERMUX_APP__DATA_DIR}|g" "$f"
+	done
+	find "$TERMUX_PKG_SRCDIR" -type f -exec grep -Il "com.termux" {} + | while read -r f; do
+		sed -i "s|com\.termux|${TERMUX_APP__PACKAGE_NAME}|g" "$f"
 	done
 }
 '''

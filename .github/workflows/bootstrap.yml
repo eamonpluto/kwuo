@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Run dash smoke test, apt stack test, or staged full build"
+        description: "Run dash smoke test, apt stack test, termux-tools-only rebuild, or staged full build"
         required: true
-        default: "apt-stack-test"
+        default: "termux-tools-only"
         type: choice
         options:
           - dash-test
           - apt-stack-test
+          - termux-tools-only
           - full-staged
       termux_packages_ref:
         description: "termux-packages branch or commit SHA"
@@ -20,6 +21,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   PKG_NAME: dev.kwuo.app
@@ -127,6 +129,73 @@ jobs:
         run: python3 .github/scripts/verify_debs.py out/debs
 
       - name: Upload apt-stack .deb tarball artifact
+        if: always()
+        run: |
+          if ls out/debs/*.deb >/dev/null 2>&1; then
+            tar -czf out/kwuo-debs-apt-stack.tar.gz -C out/debs .
+            ls -lh out/kwuo-debs-apt-stack.tar.gz
+          fi
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kwuo-debs-apt-stack
+          path: out/kwuo-debs-apt-stack.tar.gz
+          if-no-files-found: warn
+
+  termux-tools-only:
+    name: "Rebuild termux-tools only (reuse 174 saved .debs)"
+    if: inputs.mode == 'termux-tools-only'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout kwuo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          docker image prune -af || true
+          df -h
+
+      - name: Download saved apt-stack tarball from run 51602009414
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out/debs /tmp/prev-art
+          gh run download 51602009414 -n kwuo-debs-apt-stack -D /tmp/prev-art
+          tar -xzf /tmp/prev-art/kwuo-debs-apt-stack.tar.gz -C out/debs
+          rm -f out/debs/termux-tools_*.deb
+          echo "Reusing $(ls out/debs/*.deb | wc -l) saved .deb(s)"
+
+      - name: Clone and patch termux-packages
+        run: |
+          REF="${{ inputs.termux_packages_ref }}"
+          mkdir -p termux-packages
+          git -C termux-packages init
+          git -C termux-packages remote add origin https://github.com/termux/termux-packages.git
+          git -C termux-packages fetch --depth=1 origin "${REF}"
+          git -C termux-packages checkout --detach FETCH_HEAD
+          echo "termux-packages commit: $(git -C termux-packages rev-parse HEAD)"
+          bash .github/scripts/patch_termux_packages.sh termux-packages "${PKG_NAME}" "${APT_REPO_URL}" "${KWUO_REPO_GPG}"
+
+      - name: Rebuild termux-tools only
+        run: |
+          mkdir -p termux-packages/output
+          cp -f out/debs/*.deb termux-packages/output/
+          cd termux-packages
+          ./scripts/run-docker.sh env \
+            TERMUX_OUTPUT_DIR="/home/builder/termux-packages/output" \
+            ./build-package.sh -I -a "${ARCH}" termux-tools
+          cp -f output/termux-tools_*.deb ../out/debs/
+          ls -lh ../out/debs/termux-tools_*.deb
+
+      - name: Verify full .deb set
+        if: always()
+        run: python3 .github/scripts/verify_debs.py out/debs
+
+      - name: Upload updated apt-stack tarball
         if: always()
         run: |
           if ls out/debs/*.deb >/dev/null 2>&1; then
