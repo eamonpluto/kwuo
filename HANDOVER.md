@@ -75,6 +75,12 @@
 - Add `Room` (`core-data/`) if history grows beyond the 200-block atomic JSON cap in `SessionStore.kt`.
 - Verify all items in SPEC §8.5 on physical devices: `\r` progress bars, cursor movement, 100k lines, binary output, wide Unicode, heredocs, background `&` jobs, `exec bash`, nested `ssh`, Ctrl-C during output, and screen rotation while running.
 
+### F. Multiple Session Windows / Tabs (SPEC §6.3)
+- Refactor `SessionService` to hold `sessions: Map<String, SessionState>` + `activeSessionId` so each window has its own `cwd`, `blocks`, running process/stdin, and scroll state.
+- Add a minimal tab/window switcher in the top bar with `+` (new window) and close actions.
+- Persist each session's history in `SessionStore` keyed by `sessionId`.
+- Connect to long-running commands: keep a running command alive in one window while opening a fresh shell in another.
+
 ---
 
 ## 4. Build & Test Commands

@@ -65,7 +65,18 @@ class SessionService : Service() {
         startForeground(NOTIFICATION_ID, buildNotification("Session active"))
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_EXIT) {
+            stopRunning()
+            persist()
+            wakeLock?.let { if (it.isHeld) it.release() }
+            _wakeLockHeld.value = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
@@ -288,12 +299,22 @@ class SessionService : Service() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val exitIntent = Intent(this, SessionService::class.java).apply {
+            action = ACTION_EXIT
+        }
+        val exitPendingIntent = PendingIntent.getService(
+            this,
+            1,
+            exitIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Kwuo")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_edit)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Exit", exitPendingIntent)
             .build()
     }
 
@@ -312,5 +333,6 @@ class SessionService : Service() {
     companion object {
         const val CHANNEL_ID = "kwuo_session_channel"
         const val NOTIFICATION_ID = 1001
+        const val ACTION_EXIT = "dev.kwuo.app.ACTION_EXIT"
     }
 }
