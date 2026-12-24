@@ -1,0 +1,232 @@
+name: Build custom-prefix bootstrap (aarch64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Run only the dash smoke test or the staged full build"
+        required: true
+        default: "dash-test"
+        type: choice
+        options:
+          - dash-test
+          - full-staged
+      termux_packages_ref:
+        description: "termux-packages branch or commit SHA"
+        required: false
+        default: "master"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  PKG_NAME: dev.kwuo.app
+  ARCH: aarch64
+  MIN_ELF_ALIGN: 16384
+
+jobs:
+  dash-test:
+    name: "Stage 0: dash smoke test"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout kwuo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          echo "=== Disk before cleanup ==="
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          docker image prune -af || true
+          echo "=== Disk after cleanup ==="
+          df -h
+
+      - name: Clone termux-packages
+        run: |
+          git clone --depth=1 --branch "${{ inputs.termux_packages_ref }}" \
+            https://github.com/termux/termux-packages.git termux-packages
+
+      - name: Build dash via run-docker.sh
+        id: build_dash
+        run: |
+          START=$(date +%s)
+          mkdir -p out/debs
+          cd termux-packages
+          # Use the existing Termux Docker builder script (no fuse-overlayfs patching).
+          ./scripts/run-docker.sh env \
+            TERMUX_APP__PACKAGE_NAME="${PKG_NAME}" \
+            TERMUX_OUTPUT_DIR="/home/builder/termux-packages/output" \
+            ./build-package.sh -I -a "${ARCH}" dash
+          END=$(date +%s)
+          ELAPSED=$((END - START))
+          cp -f output/*.deb ../out/debs/ || true
+          echo "elapsed_sec=${ELAPSED}" >> "$GITHUB_OUTPUT"
+          echo "=== Build time: ${ELAPSED}s ==="
+          echo "=== Disk usage after dash ==="
+          df -h
+          du -sh ../out/debs . || true
+
+      - name: Verify 16 KB ELF64 alignment
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import io, pathlib, struct, subprocess, tarfile
+
+          MIN_ALIGN = 16384
+          debs = sorted(pathlib.Path("out/debs").glob("*.deb"))
+          print(f"Found {len(debs)} .deb file(s): {[d.name for d in debs]}")
+
+          def min_elf64_align(data: bytes):
+              if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2:
+                  return None
+              e_phoff = struct.unpack_from("<Q", data, 32)[0]
+              e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+              found = None
+              for i in range(e_phnum):
+                  off = e_phoff + i * e_phentsize
+                  if off + 56 > len(data):
+                      break
+                  if struct.unpack_from("<I", data, off)[0] != 1:
+                      continue
+                  align = struct.unpack_from("<Q", data, off + 48)[0]
+                  if found is None or align < found:
+                      found = align
+              return found
+
+          checked = 0
+          failures = []
+          for deb in debs:
+              raw = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(deb)])
+              with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tf:
+                  for m in tf.getmembers():
+                      if not m.isfile() or m.size < 64:
+                          continue
+                      f = tf.extractfile(m)
+                      if not f:
+                          continue
+                      align = min_elf64_align(f.read())
+                      if align is None:
+                          continue
+                      checked += 1
+                      print(f"  ELF64 {deb.name}:{m.name} -> align={align}")
+                      if align < MIN_ALIGN:
+                          failures.append((f"{deb.name}:{m.name}", align))
+          print(f"Checked {checked} ELF64 file(s), failures={len(failures)}")
+          if failures:
+              raise SystemExit(1)
+          PY
+
+      - name: Upload unsigned dash .deb artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kwuo-debs-stage0-dash
+          path: out/debs/*.deb
+          if-no-files-found: warn
+
+  stage1-starter:
+    name: "Stage 1: starter bootstrap packages"
+    needs: dash-test
+    if: inputs.mode == 'full-staged'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout kwuo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          docker image prune -af || true
+          df -h
+
+      - name: Download previous .debs
+        uses: actions/download-artifact@v4
+        with:
+          name: kwuo-debs-stage0-dash
+          path: out/debs
+        continue-on-error: true
+
+      - name: Clone termux-packages
+        run: |
+          git clone --depth=1 --branch "${{ inputs.termux_packages_ref }}" \
+            https://github.com/termux/termux-packages.git termux-packages
+
+      - name: Build starter packages (reuse finished .debs)
+        run: |
+          mkdir -p out/debs termux-packages/output
+          cp -f out/debs/*.deb termux-packages/output/ || true
+          cd termux-packages
+          PKGS=(bash coreutils apt termux-tools dash findutils grep sed gawk tar gzip xz-utils curl openssh git tmux)
+          for pkg in "${PKGS[@]}"; do
+            if ls ../out/debs/${pkg}_*_${ARCH}.deb ../out/debs/${pkg}_*_all.deb >/dev/null 2>&1; then
+              echo "SKIP ${pkg} (already built)"
+              continue
+            fi
+            echo "=== Building ${pkg} ==="
+            ./scripts/run-docker.sh env \
+              TERMUX_APP__PACKAGE_NAME="${PKG_NAME}" \
+              ./build-package.sh -I -a "${ARCH}" "${pkg}"
+            cp -f output/*.deb ../out/debs/ || true
+          done
+
+      - name: Upload unsigned starter .deb artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kwuo-debs-stage1-starter
+          path: out/debs/*.deb
+          if-no-files-found: warn
+
+  stage2-extras:
+    name: "Stage 2: extra app-promised packages"
+    needs: stage1-starter
+    if: inputs.mode == 'full-staged'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout kwuo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          docker image prune -af || true
+          df -h
+
+      - name: Download previous .debs
+        uses: actions/download-artifact@v4
+        with:
+          name: kwuo-debs-stage1-starter
+          path: out/debs
+        continue-on-error: true
+
+      - name: Clone termux-packages
+        run: |
+          git clone --depth=1 --branch "${{ inputs.termux_packages_ref }}" \
+            https://github.com/termux/termux-packages.git termux-packages
+
+      - name: Build extra packages (reuse finished .debs)
+        run: |
+          mkdir -p out/debs termux-packages/output
+          cp -f out/debs/*.deb termux-packages/output/ || true
+          cd termux-packages
+          PKGS=(python nano vim nodejs-lts htop jq)
+          for pkg in "${PKGS[@]}"; do
+            if ls ../out/debs/${pkg}_*_${ARCH}.deb ../out/debs/${pkg}_*_all.deb >/dev/null 2>&1; then
+              echo "SKIP ${pkg} (already built)"
+              continue
+            fi
+            echo "=== Building ${pkg} ==="
+            ./scripts/run-docker.sh env \
+              TERMUX_APP__PACKAGE_NAME="${PKG_NAME}" \
+              ./build-package.sh -I -a "${ARCH}" "${pkg}"
+            cp -f output/*.deb ../out/debs/ || true
+          done
+
+      - name: Upload unsigned full .deb artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kwuo-debs-stage2-all
+          path: out/debs/*.deb
+          if-no-files-found: warn
