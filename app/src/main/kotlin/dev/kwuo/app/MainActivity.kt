@@ -1,6 +1,12 @@
 package dev.kwuo.app
 
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -28,10 +34,7 @@ import dev.kwuo.session.BlockStatus
 import dev.kwuo.session.CommandBlock
 import dev.kwuo.session.RiskAssessment
 import dev.kwuo.session.RiskChecker
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
 
 private val BgDark = Color(0xFF0E1116)
 private val CardDark = Color(0xFF171B22)
@@ -42,9 +45,32 @@ private val DangerRed = Color(0xFFF85149)
 private val SuccessGreen = Color(0xFF3FB950)
 
 class MainActivity : ComponentActivity() {
+
+    private var sessionService by mutableStateOf<SessionService?>(null)
+    private var isBound = false
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            sessionService = (binder as SessionService.LocalBinder).service
+            isBound = true
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            sessionService = null
+            isBound = false
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val homeDir = filesDir.absolutePath
+        val serviceIntent = Intent(this, SessionService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent)
+        } else {
+            startService(serviceIntent)
+        }
+
+        val fallbackCwd = filesDir.absolutePath
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -55,9 +81,32 @@ class MainActivity : ComponentActivity() {
                     onSurface = TextPrimary,
                 )
             ) {
-                KwuoScreen(initialCwd = homeDir)
+                val svc = sessionService
+                val cwdFlow = remember(svc) { svc?.cwd ?: MutableStateFlow(fallbackCwd) }
+                val blocksFlow = remember(svc) { svc?.blocks ?: MutableStateFlow(emptyList()) }
+                val cwd by cwdFlow.collectAsState()
+                val blocks by blocksFlow.collectAsState()
+
+                KwuoScreen(
+                    cwd = cwd.ifBlank { fallbackCwd },
+                    blocks = blocks,
+                    onRunCommand = { cmd -> svc?.executeCommand(cmd) },
+                )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        bindService(Intent(this, SessionService::class.java), connection, Context.BIND_AUTO_CREATE)
+    }
+
+    override fun onStop() {
+        if (isBound) {
+            unbindService(connection)
+            isBound = false
+        }
+        super.onStop()
     }
 }
 
@@ -65,60 +114,14 @@ enum class ComposerMode { ASK, CMD }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun KwuoScreen(initialCwd: String) {
-    val scope = rememberCoroutineScope()
+fun KwuoScreen(
+    cwd: String,
+    blocks: List<CommandBlock>,
+    onRunCommand: (String) -> Unit,
+) {
     var mode by remember { mutableStateOf(ComposerMode.ASK) }
     var input by remember { mutableStateOf("") }
-    var cwd by remember { mutableStateOf(initialCwd) }
-    var blocks by remember {
-        mutableStateOf(
-            listOf(
-                CommandBlock(
-                    id = "welcome",
-                    command = "kwuo",
-                    cwd = initialCwd,
-                    output = "Welcome to Kwuo. Ask in plain words or switch to ⌘ for shell commands.",
-                    status = BlockStatus.SUCCEEDED,
-                    exitCode = 0,
-                )
-            )
-        )
-    }
     var pendingRisk by remember { mutableStateOf<Pair<String, RiskAssessment>?>(null) }
-
-    fun executeCommand(cmd: String) {
-        val id = "b-${System.currentTimeMillis()}"
-        blocks = blocks + CommandBlock(
-            id = id,
-            command = cmd,
-            cwd = cwd,
-            output = "",
-            status = BlockStatus.RUNNING,
-        )
-        scope.launch {
-            val (exitCode, output) = withContext(Dispatchers.IO) {
-                runCatching {
-                    val proc = ProcessBuilder("/system/bin/sh", "-c", cmd)
-                        .directory(File(cwd))
-                        .redirectErrorStream(true)
-                        .start()
-                    val text = proc.inputStream.bufferedReader().readText()
-                    val code = proc.waitFor()
-                    code to text.trimEnd()
-                }.getOrElse { e ->
-                    127 to (e.message ?: "Failed to execute command")
-                }
-            }
-            val status = when (exitCode) {
-                0 -> BlockStatus.SUCCEEDED
-                130, 143 -> BlockStatus.STOPPED
-                else -> BlockStatus.FAILED
-            }
-            blocks = blocks.map {
-                if (it.id == id) it.copy(output = output, status = status, exitCode = exitCode) else it
-            }
-        }
-    }
 
     fun submitCommand(raw: String) {
         val cmd = raw.trim()
@@ -127,7 +130,7 @@ fun KwuoScreen(initialCwd: String) {
         if (risk.warn) {
             pendingRisk = cmd to risk
         } else {
-            executeCommand(cmd)
+            onRunCommand(cmd)
             input = ""
         }
     }
@@ -175,7 +178,6 @@ fun KwuoScreen(initialCwd: String) {
                 }
             }
 
-            // Offline Ask-mode catalog suggestions (never auto-run)
             if (catalogMatches.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -196,7 +198,6 @@ fun KwuoScreen(initialCwd: String) {
                 }
             }
 
-            // Quick keys row (SPEC §6.2)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -214,7 +215,6 @@ fun KwuoScreen(initialCwd: String) {
                 }
             }
 
-            // Composer row with [ ⌘ | Ask ] toggle
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -281,7 +281,7 @@ fun KwuoScreen(initialCwd: String) {
                 Button(
                     onClick = {
                         pendingRisk = null
-                        executeCommand(cmd)
+                        onRunCommand(cmd)
                         input = ""
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
@@ -304,7 +304,6 @@ private fun CommandBlockItem(block: CommandBlock) {
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        // Right-aligned command bubble
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
@@ -323,7 +322,6 @@ private fun CommandBlockItem(block: CommandBlock) {
             }
         }
 
-        // Left-aligned output card
         Surface(
             color = CardDark,
             shape = RoundedCornerShape(4.dp, 14.dp, 14.dp, 14.dp),
