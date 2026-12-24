@@ -53,6 +53,8 @@ dependencies {
     implementation(project(":core-exec"))
     implementation(project(":core-session"))
     implementation(project(":core-catalog"))
+    implementation(project(":core-terminal:terminal-emulator"))
+    implementation(project(":core-terminal:terminal-view"))
 
     val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
     implementation(composeBom)
