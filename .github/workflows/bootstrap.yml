@@ -14,7 +14,7 @@ on:
       termux_packages_ref:
         description: "termux-packages branch or commit SHA"
         required: false
-        default: "master"
+        default: "4b0dce889cf91f61930f05c79745c42c9900eabe"
         type: string
 
 permissions:
@@ -42,10 +42,18 @@ jobs:
           echo "=== Disk after cleanup ==="
           df -h
 
-      - name: Clone termux-packages
+      - name: Clone termux-packages and set package name
         run: |
-          git clone --depth=1 --branch "${{ inputs.termux_packages_ref }}" \
-            https://github.com/termux/termux-packages.git termux-packages
+          REF="${{ inputs.termux_packages_ref }}"
+          mkdir -p termux-packages
+          git -C termux-packages init
+          git -C termux-packages remote add origin https://github.com/termux/termux-packages.git
+          git -C termux-packages fetch --depth=1 origin "${REF}"
+          git -C termux-packages checkout --detach FETCH_HEAD
+          echo "termux-packages commit: $(git -C termux-packages rev-parse HEAD)"
+          sed -i "s|^TERMUX_APP__PACKAGE_NAME=\"com.termux\"|TERMUX_APP__PACKAGE_NAME=\"${PKG_NAME}\"|" termux-packages/scripts/properties.sh
+          grep -n "^TERMUX_APP__PACKAGE_NAME=\"${PKG_NAME}\"" termux-packages/scripts/properties.sh
+          grep -n "^TERMUX_APP_PACKAGE=" termux-packages/scripts/properties.sh
 
       - name: Build dash via run-docker.sh
         id: build_dash
@@ -55,7 +63,6 @@ jobs:
           cd termux-packages
           # Use the existing Termux Docker builder script (no fuse-overlayfs patching).
           ./scripts/run-docker.sh env \
-            TERMUX_APP__PACKAGE_NAME="${PKG_NAME}" \
             TERMUX_OUTPUT_DIR="/home/builder/termux-packages/output" \
             ./build-package.sh -I -a "${ARCH}" dash
           END=$(date +%s)
@@ -67,15 +74,22 @@ jobs:
           df -h
           du -sh ../out/debs . || true
 
-      - name: Verify 16 KB ELF64 alignment
+      - name: Verify prefix, com.termux references, and 16 KB ELF64 alignment
         if: always()
         run: |
           python3 - <<'PY'
-          import io, pathlib, struct, subprocess, tarfile
+          import io, os, pathlib, struct, subprocess, tarfile
 
+          PKG_NAME = os.environ["PKG_NAME"]
+          ALLOWED_PREFIX = f"data/data/{PKG_NAME}"
+          FORBIDDEN = b"/data/data/com.termux"
           MIN_ALIGN = 16384
+
           debs = sorted(pathlib.Path("out/debs").glob("*.deb"))
           print(f"Found {len(debs)} .deb file(s): {[d.name for d in debs]}")
+          if not debs:
+              print("ERROR: No .deb files found")
+              raise SystemExit(1)
 
           def min_elf64_align(data: bytes):
               if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2:
@@ -95,25 +109,57 @@ jobs:
               return found
 
           checked = 0
-          failures = []
+          align_failures = []
+          prefix_failures = []
+          ref_failures = []
+
           for deb in debs:
+              print(f"Inspecting {deb.name}:")
               raw = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(deb)])
               with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tf:
                   for m in tf.getmembers():
-                      if not m.isfile() or m.size < 64:
+                      norm = m.name.lstrip("./")
+                      # Allow ancestor directory entries leading up to the prefix
+                      if norm in ("", "data", "data/data", ALLOWED_PREFIX):
+                          continue
+                      if not (norm == ALLOWED_PREFIX or norm.startswith(ALLOWED_PREFIX + "/")):
+                          prefix_failures.append(f"{deb.name}:{m.name}")
+                      if m.issym() or m.islnk():
+                          if FORBIDDEN.decode() in m.linkname:
+                              ref_failures.append(f"{deb.name}:{m.name} -> {m.linkname}")
+                          continue
+                      if not m.isfile():
                           continue
                       f = tf.extractfile(m)
                       if not f:
                           continue
-                      align = min_elf64_align(f.read())
-                      if align is None:
+                      data = f.read()
+                      if FORBIDDEN in data:
+                          ref_failures.append(f"{deb.name}:data:{m.name}")
+                      align = min_elf64_align(data)
+                      if align is not None:
+                          checked += 1
+                          print(f"  ELF64 {deb.name}:{m.name} -> align={align}")
+                          if align < MIN_ALIGN:
+                              align_failures.append((f"{deb.name}:{m.name}", align))
+
+              # Also scan control scripts and metadata (conffiles, postinst, control, etc.)
+              ctrl_raw = subprocess.check_output(["dpkg-deb", "--ctrl-tarfile", str(deb)])
+              with tarfile.open(fileobj=io.BytesIO(ctrl_raw), mode="r:*") as ctf:
+                  for m in ctf.getmembers():
+                      if not m.isfile():
                           continue
-                      checked += 1
-                      print(f"  ELF64 {deb.name}:{m.name} -> align={align}")
-                      if align < MIN_ALIGN:
-                          failures.append((f"{deb.name}:{m.name}", align))
-          print(f"Checked {checked} ELF64 file(s), failures={len(failures)}")
-          if failures:
+                      f = ctf.extractfile(m)
+                      if not f:
+                          continue
+                      data = f.read()
+                      if FORBIDDEN in data:
+                          ref_failures.append(f"{deb.name}:ctrl:{m.name}")
+
+          print(f"ELF64 checked={checked}, align_failures={len(align_failures)}")
+          print(f"prefix_failures={len(prefix_failures)}: {prefix_failures[:20]}")
+          print(f"com.termux_ref_failures={len(ref_failures)}: {ref_failures[:20]}")
+          if align_failures or prefix_failures or ref_failures:
               raise SystemExit(1)
           PY
 
