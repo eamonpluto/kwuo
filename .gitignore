@@ -6,6 +6,7 @@ build/
 **/build/
 *.keystore
 *.jks
+keystore.properties
 *API_KEY*
 *.env
 .DS_Store
