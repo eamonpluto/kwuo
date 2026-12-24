@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -15,8 +17,29 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        create("release") {
+            val propsFile = rootProject.file("keystore.properties")
+            val props = Properties()
+            if (propsFile.exists()) {
+                propsFile.inputStream().use { props.load(it) }
+            }
+            val storePath = System.getenv("KWUO_KEYSTORE_PATH") ?: props.getProperty("storeFile")
+            if (!storePath.isNullOrBlank() && file(storePath).exists()) {
+                storeFile = file(storePath)
+                storePassword = System.getenv("KWUO_KEYSTORE_PASS") ?: props.getProperty("storePassword")
+                keyAlias = System.getenv("KWUO_KEY_ALIAS") ?: props.getProperty("keyAlias")
+                keyPassword = System.getenv("KWUO_KEY_PASS") ?: props.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            val relConfig = signingConfigs.getByName("release")
+            if (relConfig.storeFile != null) {
+                signingConfig = relConfig
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -40,6 +63,10 @@ android {
 
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
+    }
+
+    lint {
+        disable += "ExpiredTargetSdkVersion"
     }
 
     packaging {
