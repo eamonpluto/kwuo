@@ -126,12 +126,20 @@ jobs:
         if: always()
         run: python3 .github/scripts/verify_debs.py out/debs
 
-      - name: Upload apt-stack .deb artifacts
+      - name: Upload apt-stack .deb tarball artifact
+        if: always()
+        run: |
+          if ls out/debs/*.deb >/dev/null 2>&1; then
+            tar -czf out/kwuo-debs-apt-stack.tar.gz -C out/debs .
+            ls -lh out/kwuo-debs-apt-stack.tar.gz
+          fi
+
+      - name: Upload artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: kwuo-debs-apt-stack
-          path: out/debs/*.deb
+          path: out/kwuo-debs-apt-stack.tar.gz
           if-no-files-found: warn
 
   stage1-starter:

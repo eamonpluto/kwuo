@@ -64,7 +64,6 @@ termux_step_make_install() {
 	rm -rf "$GPG_SHARE_DIR"
 	mkdir -p "$GPG_SHARE_DIR" "$TERMUX_PREFIX/etc/apt/trusted.gpg.d"
 	install -Dm600 "$TERMUX_PKG_BUILDER_DIR/kwuo-repo.gpg" "$GPG_SHARE_DIR/kwuo-repo.gpg"
-	# Remove any old symlinks in trusted.gpg.d
 	rm -f "$TERMUX_PREFIX/etc/apt/trusted.gpg.d"/*.gpg
 	ln -sf "$GPG_SHARE_DIR/kwuo-repo.gpg" "$TERMUX_PREFIX/etc/apt/trusted.gpg.d/kwuo-repo.gpg"
 }
@@ -72,16 +71,56 @@ EOF
 echo "Replaced termux-keyring contents:"
 ls -la "${KEYRING_DIR}"
 
-# 4. Patch packages/termux-tools/build.sh to strip Termux mirror lists & repo-switching command
-TOOLS_BUILD_SH="${TP_DIR}/packages/termux-tools/build.sh"
-cat >> "$TOOLS_BUILD_SH" <<'EOF'
+# 4. Patch packages/termux-exec/build.sh at source (before compilation)
+EXEC_BUILD_SH="${TP_DIR}/packages/termux-exec/build.sh"
+cat >> "$EXEC_BUILD_SH" <<'EOF'
 
-# Kwuo override: remove Termux mirror lists and repo-switching command
-termux_step_post_make_install() {
+# Kwuo override: replace remaining /data/data/com.termux references in source before compilation
+termux_step_post_get_source() {
+	echo "Kwuo: scanning termux-exec source for /data/data/com.termux"
+	grep -rn "/data/data/com.termux" "$TERMUX_PKG_SRCDIR" || true
+	find "$TERMUX_PKG_SRCDIR" -type f -exec grep -Il "/data/data/com.termux" {} + | while read -r f; do
+		sed -i "s|/data/data/com\.termux|${TERMUX_APP__DATA_DIR}|g" "$f"
+	done
+}
+EOF
+echo "Added source patch hook to ${EXEC_BUILD_SH}"
+
+# 5. Patch packages/termux-tools/build.sh at source (before compilation) and preserve TERMUX_PKG_CONFFILES
+TOOLS_BUILD_SH="${TP_DIR}/packages/termux-tools/build.sh"
+python3 - "$TOOLS_BUILD_SH" <<'PY'
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+text = p.read_text()
+
+source_hook = '''
+# Kwuo override: replace /data/data/com.termux references in source before compilation
+termux_step_post_get_source() {
+	echo "Kwuo: scanning termux-tools source for /data/data/com.termux"
+	grep -rn "/data/data/com.termux" "$TERMUX_PKG_SRCDIR" || true
+	find "$TERMUX_PKG_SRCDIR" -type f -exec grep -Il "/data/data/com.termux" {} + | while read -r f; do
+		sed -i "s|/data/data/com\\.termux|${TERMUX_APP__DATA_DIR}|g" "$f"
+	done
+}
+'''
+
+post_install = '''termux_step_post_make_install() {
+	TERMUX_PKG_CONFFILES="$(cat "$TERMUX_PKG_BUILDDIR/conffiles")"
 	echo "Kwuo: removing Termux mirror lists and termux-change-repo"
 	rm -rf "$TERMUX_PREFIX/etc/termux/mirrors"
 	rm -f "$TERMUX_PREFIX/bin/termux-change-repo"
 	rm -f "$TERMUX_PREFIX/share/man/man1/termux-change-repo.1"*
-}
-EOF
-echo "Appended kwuo mirror-removal hook to ${TOOLS_BUILD_SH}"
+}'''
+
+old_post_install = '''termux_step_post_make_install() {
+	TERMUX_PKG_CONFFILES="$(cat "$TERMUX_PKG_BUILDDIR/conffiles")"
+}'''
+
+if old_post_install not in text:
+    raise SystemExit("ERROR: Expected termux_step_post_make_install block not found in termux-tools/build.sh")
+
+text = text.replace(old_post_install, post_install, 1) + source_hook
+p.write_text(text)
+print(f"Patched {p}")
+PY
