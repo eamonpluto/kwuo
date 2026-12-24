@@ -1,0 +1,226 @@
+{
+ "version": 1,
+ "actions": [
+  {
+   "id": "list",
+   "label": "Show my files",
+   "command": "ls -la",
+   "keywords": [
+    "show",
+    "list",
+    "files",
+    "folder"
+   ],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "where",
+   "label": "Where am I?",
+   "command": "pwd",
+   "keywords": [
+    "where",
+    "location",
+    "folder"
+   ],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "open",
+   "label": "Open a folder",
+   "command": "cd {dir}",
+   "keywords": [
+    "open",
+    "go",
+    "folder"
+   ],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "read",
+   "label": "Read a file",
+   "command": "cat {file}",
+   "keywords": [
+    "read",
+    "view",
+    "show"
+   ],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "edit",
+   "label": "Edit a file",
+   "command": "nano {file}",
+   "keywords": [
+    "edit",
+    "write",
+    "change"
+   ],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "newfile",
+   "label": "Make a new file",
+   "command": "touch {name}",
+   "keywords": [
+    "new",
+    "create",
+    "file"
+   ],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "newdir",
+   "label": "Make a new folder",
+   "command": "mkdir {name}",
+   "keywords": [
+    "new",
+    "create",
+    "folder"
+   ],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "copy",
+   "label": "Copy something",
+   "command": "cp -ri -- {path} {dest}",
+   "keywords": [
+    "copy",
+    "duplicate"
+   ],
+   "risk": "caution",
+   "packages": []
+  },
+  {
+   "id": "move",
+   "label": "Move or rename",
+   "command": "mv -i -- {path} {dest}",
+   "keywords": [
+    "move",
+    "rename"
+   ],
+   "risk": "caution",
+   "packages": []
+  },
+  {
+   "id": "bin",
+   "label": "Move to Bin",
+   "command": "mkdir -p ~/.kwuo/bin && mv --backup=numbered -- {path} ~/.kwuo/bin/",
+   "keywords": [
+    "delete",
+    "remove",
+    "trash",
+    "clean"
+   ],
+   "risk": "caution",
+   "packages": []
+  },
+  {
+   "id": "big",
+   "label": "What is using space?",
+   "command": "du -ah . | sort -rh | head -n 15",
+   "keywords": [
+    "space",
+    "big",
+    "large",
+    "storage",
+    "full"
+   ],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "find",
+   "label": "Find a file by name",
+   "command": "find . -iname {pattern}",
+   "keywords": [
+    "find",
+    "search",
+    "where"
+   ],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "text",
+   "label": "Search inside files",
+   "command": "grep -rn -- {text} .",
+   "keywords": [
+    "search",
+    "word",
+    "text",
+    "inside"
+   ],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "python",
+   "label": "Install Python",
+   "command": "pkg install python",
+   "keywords": [
+    "install",
+    "python"
+   ],
+   "risk": "caution",
+   "packages": []
+  },
+  {
+   "id": "run",
+   "label": "Run a Python file",
+   "command": "python {file}",
+   "keywords": [
+    "run",
+    "start",
+    "python"
+   ],
+   "risk": "caution",
+   "packages": [
+    "python"
+   ]
+  },
+  {
+   "id": "serve",
+   "label": "Share this folder as a website",
+   "command": "python -m http.server 8000 --bind 127.0.0.1",
+   "keywords": [
+    "server",
+    "website",
+    "serve"
+   ],
+   "risk": "caution",
+   "packages": [
+    "python"
+   ]
+  },
+  {
+   "id": "download",
+   "label": "Download from a link",
+   "command": "curl -LO -- {url}",
+   "keywords": [
+    "download",
+    "link",
+    "get"
+   ],
+   "risk": "caution",
+   "packages": []
+  },
+  {
+   "id": "update",
+   "label": "Update my tools",
+   "command": "pkg upgrade",
+   "keywords": [
+    "update",
+    "upgrade"
+   ],
+   "risk": "caution",
+   "packages": []
+  }
+ ]
+}

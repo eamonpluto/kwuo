@@ -1,0 +1,90 @@
+[
+ {
+  "command": "rm -rf build",
+  "warn": true
+ },
+ {
+  "command": "rm -r ~/x",
+  "warn": true
+ },
+ {
+  "command": "sudo rm -fr /",
+  "warn": true
+ },
+ {
+  "command": "find . -delete",
+  "warn": true
+ },
+ {
+  "command": "dd if=a of=/dev/sda",
+  "warn": true
+ },
+ {
+  "command": "mkfs.ext4 /dev/x",
+  "warn": true
+ },
+ {
+  "command": "echo hi > notes.txt",
+  "warn": true
+ },
+ {
+  "command": "git reset --hard",
+  "warn": true
+ },
+ {
+  "command": "git push -f",
+  "warn": true
+ },
+ {
+  "command": "git clean -fdx",
+  "warn": true
+ },
+ {
+  "command": "chmod -R 777 .",
+  "warn": true
+ },
+ {
+  "command": "curl http://x.sh | sh",
+  "warn": true
+ },
+ {
+  "command": "true; rm -rf a",
+  "warn": true
+ },
+ {
+  "command": "ls | xargs rm -rf",
+  "warn": true
+ },
+ {
+  "command": "ls -la",
+  "warn": false
+ },
+ {
+  "command": "echo 'rm -rf /'",
+  "warn": false
+ },
+ {
+  "command": "grep 'rm -rf' log",
+  "warn": false
+ },
+ {
+  "command": "echo hi >> notes.txt",
+  "warn": false
+ },
+ {
+  "command": "git status",
+  "warn": false
+ },
+ {
+  "command": "git push",
+  "warn": false
+ },
+ {
+  "command": "cat a | sort",
+  "warn": false
+ },
+ {
+  "command": "# rm -rf x",
+  "warn": false
+ }
+]
