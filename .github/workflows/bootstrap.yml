@@ -213,7 +213,7 @@ jobs:
           if-no-files-found: warn
 
   missing-8:
-    name: "Build 8 missing packages (reuse 175 saved .debs)"
+    name: "Build remaining 8 packages (reuse 181 saved .debs)"
     if: inputs.mode == 'missing-8'
     runs-on: ubuntu-latest
     steps:
@@ -227,13 +227,14 @@ jobs:
           docker image prune -af || true
           df -h
 
-      - name: Download saved 175 .debs from run 51615610333
+      - name: Download saved 184 .debs from run 51631988052 and drop openssh/termux-auth
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p out/debs /tmp/prev-art
-          gh run download 51615610333 -n kwuo-debs-apt-stack -D /tmp/prev-art
-          tar -xzf /tmp/prev-art/kwuo-debs-apt-stack.tar.gz -C out/debs
+          gh run download 51631988052 -n kwuo-debs-full -D /tmp/prev-art
+          tar -xzf /tmp/prev-art/kwuo-debs-full.tar.gz -C out/debs
+          rm -f out/debs/openssh_*.deb out/debs/openssh-sftp-server_*.deb out/debs/termux-auth_*.deb
           echo "Reusing $(ls out/debs/*.deb | wc -l) saved .deb(s)"
 
       - name: Clone and patch termux-packages
@@ -247,11 +248,24 @@ jobs:
           echo "termux-packages commit: $(git -C termux-packages rev-parse HEAD)"
           bash .github/scripts/patch_termux_packages.sh termux-packages "${PKG_NAME}" "${APT_REPO_URL}" "${KWUO_REPO_GPG}"
 
-      - name: Build 8 missing packages
+      - name: Pre-extract saved .debs and build remaining 8 packages
         run: |
           mkdir -p termux-packages/output
           cp -f out/debs/*.deb termux-packages/output/
           cd termux-packages
+          ./scripts/run-docker.sh bash -ceu '
+            mkdir -p /data/data/.built-packages
+            echo "aarch64" > /data/TERMUX_ARCH
+            count=0
+            for deb in /home/builder/termux-packages/output/*.deb; do
+              pkg=$(dpkg-deb -f "$deb" Package)
+              ver=$(dpkg-deb -f "$deb" Version)
+              dpkg-deb -x "$deb" /
+              echo "$ver" > "/data/data/.built-packages/$pkg"
+              count=$((count + 1))
+            done
+            echo "Pre-extracted ${count} saved .deb(s) with built-packages markers"
+          '
           PKGS=(openssh git tmux nano vim nodejs-lts htop jq)
           for pkg in "${PKGS[@]}"; do
             if ls ../out/debs/${pkg}_*_${ARCH}.deb ../out/debs/${pkg}_*_all.deb >/dev/null 2>&1; then

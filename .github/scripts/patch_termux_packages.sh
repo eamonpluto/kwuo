@@ -127,3 +127,35 @@ text = text.replace(old_post_install, post_install, 1) + source_hook
 p.write_text(text)
 print(f"Patched {p}")
 PY
+
+# 6. Patch packages/openssh/sv/*.run.in for custom prefix (removes com.termux path in comment)
+for f in "${TP_DIR}/packages/openssh/sv/"*.run.in; do
+	sed -i "s|/data/data/com\.termux|/data/data/${PKG_NAME}|g" "$f"
+done
+echo "Patched openssh sv scripts:"
+grep -n "com\.termux\|${PKG_NAME}" "${TP_DIR}/packages/openssh/sv/"*.run.in || true
+
+# 7. Patch packages/termux-auth/build.sh at source (before compilation)
+AUTH_BUILD_SH="${TP_DIR}/packages/termux-auth/build.sh"
+cat >> "$AUTH_BUILD_SH" <<'EOF'
+
+# Kwuo override: replace /data/data/com.termux references in source before compilation
+termux_step_post_get_source() {
+	echo "Kwuo: scanning termux-auth source for /data/data/com.termux"
+	grep -rn "/data/data/com.termux" "$TERMUX_PKG_SRCDIR" || true
+	find "$TERMUX_PKG_SRCDIR" -type f -exec grep -Il "/data/data/com.termux" {} + | while read -r f; do
+		sed -i "s|/data/data/com\.termux|${TERMUX_APP__DATA_DIR}|g" "$f"
+	done
+}
+EOF
+echo "Added source patch hook to ${AUTH_BUILD_SH}"
+
+# 8. Drop git GUI/SVN subpackages that pull in tk/X11/libcairo/subversion
+# (libcairo 1.18.6 archive fails sha256 verification and Kwuo only needs core CLI git)
+rm -f "${TP_DIR}/packages/git/git-gitk.subpackage.sh" \
+      "${TP_DIR}/packages/git/git-gui.subpackage.sh" \
+      "${TP_DIR}/packages/git/git-svn.subpackage.sh"
+sed -i "s|--with-tcltk=\$TERMUX_PREFIX/bin/wish|--without-tcltk|" "${TP_DIR}/packages/git/build.sh"
+echo "Dropped git-gitk, git-gui, git-svn subpackages and disabled tcltk:"
+grep -n "tcltk" "${TP_DIR}/packages/git/build.sh" || true
+
