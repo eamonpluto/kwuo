@@ -9,6 +9,7 @@ import android.content.Intent
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import dev.kwuo.session.BlockStatus
 import dev.kwuo.session.CommandBlock
@@ -22,10 +23,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.OutputStream
 
 /**
- * Foreground service owning the Kwuo session state and command execution
- * so sessions survive screen rotation and app switching (SPEC §4.4, §7).
+ * Foreground service owning Kwuo session state, command execution, interactive stdin,
+ * wake lock, and atomic persistence (SPEC §4.4, §6.2, §6.3, §7).
  */
 class SessionService : Service() {
 
@@ -36,12 +38,22 @@ class SessionService : Service() {
     private val binder = LocalBinder()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var store: SessionStore
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private var activeProcess: Process? = null
+    private var activeStdin: OutputStream? = null
 
     private val _cwd = MutableStateFlow("")
     val cwd: StateFlow<String> = _cwd.asStateFlow()
 
     private val _blocks = MutableStateFlow<List<CommandBlock>>(emptyList())
     val blocks: StateFlow<List<CommandBlock>> = _blocks.asStateFlow()
+
+    private val _runningCommand = MutableStateFlow<String?>(null)
+    val runningCommand: StateFlow<String?> = _runningCommand.asStateFlow()
+
+    private val _wakeLockHeld = MutableStateFlow(false)
+    val wakeLockHeld: StateFlow<Boolean> = _wakeLockHeld.asStateFlow()
 
     override fun onCreate() {
         super.onCreate()
@@ -53,13 +65,44 @@ class SessionService : Service() {
         startForeground(NOTIFICATION_ID, buildNotification("Session active"))
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        return START_STICKY
-    }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onBind(intent: Intent?): IBinder = binder
 
-    fun executeCommand(cmd: String) {
+    fun executeCommand(rawCmd: String) {
+        val cmd = rawCmd.trim()
+        if (cmd.isEmpty()) return
+
+        // Handle simple `cd` directly so the session cwd stays updated.
+        if (cmd == "cd" || cmd.startsWith("cd ")) {
+            val target = cmd.removePrefix("cd").trim().ifEmpty { filesDir.absolutePath }
+            val resolved = if (target.startsWith("/")) File(target) else File(_cwd.value, target)
+            val id = "b-${System.currentTimeMillis()}"
+            if (resolved.exists() && resolved.isDirectory) {
+                val canonical = resolved.canonicalPath
+                _cwd.value = canonical
+                _blocks.value = _blocks.value + CommandBlock(
+                    id = id,
+                    command = cmd,
+                    cwd = canonical,
+                    output = "",
+                    status = BlockStatus.SUCCEEDED,
+                    exitCode = 0,
+                )
+            } else {
+                _blocks.value = _blocks.value + CommandBlock(
+                    id = id,
+                    command = cmd,
+                    cwd = _cwd.value,
+                    output = "cd: no such directory: $target",
+                    status = BlockStatus.FAILED,
+                    exitCode = 1,
+                )
+            }
+            persist()
+            return
+        }
+
         val id = "b-${System.currentTimeMillis()}"
         val currentCwd = _cwd.value.ifBlank { filesDir.absolutePath }
         val newBlock = CommandBlock(
@@ -70,33 +113,146 @@ class SessionService : Service() {
             status = BlockStatus.RUNNING,
         )
         _blocks.value = _blocks.value + newBlock
+        _runningCommand.value = cmd
         persist()
         updateNotification("Running: $cmd")
 
         scope.launch {
-            val (exitCode, output) = withContext(Dispatchers.IO) {
-                runCatching {
+            val outputBuilder = StringBuilder()
+            val exitCode = withContext(Dispatchers.IO) {
+                try {
                     val proc = ProcessBuilder("/system/bin/sh", "-c", cmd)
                         .directory(File(currentCwd))
                         .redirectErrorStream(true)
                         .start()
-                    val text = proc.inputStream.bufferedReader().readText()
-                    val code = proc.waitFor()
-                    code to text.trimEnd()
-                }.getOrElse { e ->
-                    127 to (e.message ?: "Failed to execute command")
+                    activeProcess = proc
+                    activeStdin = proc.outputStream
+                    val buf = CharArray(2048)
+                    val reader = proc.inputStream.bufferedReader()
+                    while (true) {
+                        val n = reader.read(buf)
+                        if (n <= 0) break
+                        val chunk = String(buf, 0, n)
+                        outputBuilder.append(chunk)
+                        val snapshot = outputBuilder.toString()
+                        withContext(Dispatchers.Main.immediate) {
+                            _blocks.value = _blocks.value.map {
+                                if (it.id == id) it.copy(output = snapshot) else it
+                            }
+                        }
+                    }
+                    proc.waitFor()
+                } catch (e: Throwable) {
+                    outputBuilder.append(e.message ?: "Failed to execute command")
+                    127
+                } finally {
+                    activeProcess = null
+                    activeStdin = null
                 }
             }
+            val finalOutput = outputBuilder.toString().trimEnd()
             val status = when (exitCode) {
                 0 -> BlockStatus.SUCCEEDED
                 130, 143 -> BlockStatus.STOPPED
                 else -> BlockStatus.FAILED
             }
+            val autoCollapse = status == BlockStatus.SUCCEEDED && finalOutput.lines().size > 40
             _blocks.value = _blocks.value.map {
-                if (it.id == id) it.copy(output = output, status = status, exitCode = exitCode) else it
+                if (it.id == id) {
+                    it.copy(
+                        output = finalOutput,
+                        status = status,
+                        exitCode = exitCode,
+                        isCollapsed = autoCollapse,
+                    )
+                } else it
             }
+            _runningCommand.value = null
             persist()
             updateNotification("Session active")
+        }
+    }
+
+    /**
+     * Sends text to the currently running command's stdin.
+     * Hidden (echo-off) input is never stored or logged.
+     */
+    fun sendStdin(text: String, echoOff: Boolean = false) {
+        val stream = activeStdin ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                stream.write((text + "\n").toByteArray(Charsets.UTF_8))
+                stream.flush()
+            }
+        }
+        // Intentionally never persist or append echoOff input.
+        if (!echoOff && text.isNotEmpty()) {
+            val runningId = _blocks.value.lastOrNull { it.status == BlockStatus.RUNNING }?.id
+            if (runningId != null) {
+                _blocks.value = _blocks.value.map {
+                    if (it.id == runningId) it.copy(output = it.output + "\n> $text\n") else it
+                }
+            }
+        }
+    }
+
+    fun sendEof() {
+        val stream = activeStdin ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { stream.close() }
+        }
+    }
+
+    fun stopRunning() {
+        activeProcess?.destroy()
+        activeProcess = null
+        activeStdin = null
+        _runningCommand.value = null
+        updateNotification("Session active")
+    }
+
+    fun togglePin(id: String) {
+        _blocks.value = _blocks.value.map {
+            if (it.id == id) it.copy(isPinned = !it.isPinned) else it
+        }
+        persist()
+    }
+
+    fun toggleCollapse(id: String) {
+        _blocks.value = _blocks.value.map {
+            if (it.id == id) it.copy(isCollapsed = !it.isCollapsed) else it
+        }
+        persist()
+    }
+
+    fun clearHistory() {
+        _blocks.value = _blocks.value.filter { it.isPinned || it.status == BlockStatus.RUNNING }
+        persist()
+    }
+
+    fun listBin(): List<File> {
+        val binDir = File(filesDir, ".kwuo/bin")
+        if (!binDir.exists()) return emptyList()
+        return binDir.listFiles()?.toList()?.sortedBy { it.name } ?: emptyList()
+    }
+
+    fun restoreFromBin(item: File): Boolean {
+        val target = File(_cwd.value.ifBlank { filesDir.absolutePath }, item.name)
+        return runCatching { item.renameTo(target) }.getOrDefault(false)
+    }
+
+    fun toggleWakeLock() {
+        val pm = getSystemService(PowerManager::class.java)
+        val wl = wakeLock ?: pm.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "kwuo:session",
+        ).also { wakeLock = it }
+        if (wl.isHeld) {
+            wl.release()
+            _wakeLockHeld.value = false
+        } else {
+            wl.acquire(4 * 60 * 60 * 1000L) // 4h cap
+            _wakeLockHeld.value = true
         }
     }
 
@@ -147,6 +303,7 @@ class SessionService : Service() {
     }
 
     override fun onDestroy() {
+        wakeLock?.let { if (it.isHeld) it.release() }
         persist()
         scope.cancel()
         super.onDestroy()
