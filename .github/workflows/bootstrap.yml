@@ -260,7 +260,7 @@ jobs:
             for deb in /home/builder/termux-packages/output/*.deb; do
               pkg=$(dpkg-deb -f "$deb" Package)
               ver=$(dpkg-deb -f "$deb" Version)
-              dpkg-deb -x "$deb" /
+              dpkg-deb --fsys-tarfile "$deb" | tar x --no-overwrite-dir --transform="s#^.\$#data#" -C /
               echo "$ver" > "/data/data/.built-packages/$pkg"
               count=$((count + 1))
             done
