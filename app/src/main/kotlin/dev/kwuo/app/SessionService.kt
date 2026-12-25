@@ -541,25 +541,51 @@ class SessionService : Service() {
             false
         }
 
-        val restoredSessions = store.loadAllSessions()
-        for (ps in restoredSessions) {
-            val runtime = SessionRuntime(
-                id = ps.id,
-                title = ps.title,
-                initialCwd = ps.cwd,
-                initialBlocks = ps.blocks,
-            )
-            runtimes[runtime.id] = runtime
-            val num = ps.id.removePrefix("s-").toIntOrNull()
-            if (num != null && num > sessionCounter) sessionCounter = num
-        }
-
-        val first = runtimes.values.first()
-        _activeSessionId.value = first.id
-        emitActiveState(first)
+        // Initialize foreground notification and a lightweight default tab immediately so
+        // onCreate() never blocks or accesses Room on the main thread.
+        val initialCwd = filesDir.absolutePath
+        val placeholder = SessionRuntime(
+            id = "s-1",
+            title = "Shell 1",
+            initialCwd = initialCwd,
+            initialBlocks = emptyList(),
+        )
+        runtimes[placeholder.id] = placeholder
+        _activeSessionId.value = placeholder.id
+        emitActiveState(placeholder)
         syncTabsFlow()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification("Session active"))
+
+        scope.launch {
+            val restoredSessions = withContext(Dispatchers.IO) {
+                store.loadAllSessions()
+            }
+            if (restoredSessions.isEmpty()) return@launch
+
+            val activeHasLiveWork = activeRuntime()?.let { rt ->
+                rt.historyBlocks.isNotEmpty() || rt.runningCommand != null || rt.terminalSession != null
+            } ?: false
+            if (activeHasLiveWork) return@launch
+
+            runtimes.clear()
+            for (ps in restoredSessions) {
+                val runtime = SessionRuntime(
+                    id = ps.id,
+                    title = ps.title,
+                    initialCwd = ps.cwd,
+                    initialBlocks = ps.blocks,
+                )
+                runtimes[runtime.id] = runtime
+                val num = ps.id.removePrefix("s-").toIntOrNull()
+                if (num != null && num > sessionCounter) sessionCounter = num
+            }
+
+            val first = runtimes.values.first()
+            _activeSessionId.value = first.id
+            emitActiveState(first)
+            syncTabsFlow()
+        }
     }
 
     fun activeRuntime(): SessionRuntime? = runtimes[_activeSessionId.value]
