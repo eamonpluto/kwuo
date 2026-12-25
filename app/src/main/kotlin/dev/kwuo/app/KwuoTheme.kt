@@ -145,4 +145,16 @@ class KwuoPrefs(context: Context) {
     fun setSmartMatchEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("smart_match", enabled).apply()
     }
+
+    fun getTerminalFontSizeSp(): Float = prefs.getFloat("terminal_font_size_sp", 13f).coerceIn(8f, 32f)
+
+    fun setTerminalFontSizeSp(sizeSp: Float) {
+        prefs.edit().putFloat("terminal_font_size_sp", sizeSp.coerceIn(8f, 32f)).apply()
+    }
+
+    fun isAutoAltScreenEnabled(): Boolean = prefs.getBoolean("auto_alt_screen", true)
+
+    fun setAutoAltScreenEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_alt_screen", enabled).apply()
+    }
 }
