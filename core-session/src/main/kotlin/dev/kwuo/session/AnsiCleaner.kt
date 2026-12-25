@@ -24,7 +24,8 @@ object AnsiCleaner {
             .replace("\r\n", "\n")
 
         // Collapse carriage-return overwrites within each line (e.g. apt progress bars).
-        return withoutEscapes.lineSequence().joinToString("\n") { line ->
+        // Use split('\n') because Kotlin's lineSequence() splits on '\r' as well.
+        return withoutEscapes.split('\n').joinToString("\n") { line ->
             val crIndex = line.lastIndexOf('\r')
             if (crIndex >= 0) {
                 // Keep the last non-empty segment, or empty if trailing CR only
