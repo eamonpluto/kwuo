@@ -38,6 +38,8 @@ class SessionService : Service() {
     private val binder = LocalBinder()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var store: SessionStore
+    lateinit var bootstrapManager: BootstrapManager
+        private set
     private var wakeLock: PowerManager.WakeLock? = null
 
     private var activeProcess: Process? = null
@@ -58,6 +60,7 @@ class SessionService : Service() {
     override fun onCreate() {
         super.onCreate()
         store = SessionStore(applicationContext)
+        bootstrapManager = BootstrapManager(applicationContext)
         val restored = store.load()
         _cwd.value = restored.cwd
         _blocks.value = restored.blocks
@@ -132,10 +135,11 @@ class SessionService : Service() {
             val outputBuilder = StringBuilder()
             val exitCode = withContext(Dispatchers.IO) {
                 try {
-                    val proc = ProcessBuilder("/system/bin/sh", "-c", cmd)
+                    val pb = ProcessBuilder(bootstrapManager.preferredShell(), "-c", cmd)
                         .directory(File(currentCwd))
                         .redirectErrorStream(true)
-                        .start()
+                    bootstrapManager.applyEnvironment(pb.environment())
+                    val proc = pb.start()
                     activeProcess = proc
                     activeStdin = proc.outputStream
                     val buf = CharArray(2048)

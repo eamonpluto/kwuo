@@ -1,0 +1,119 @@
+package dev.kwuo.app
+
+import android.content.Context
+import android.system.Os
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipInputStream
+
+/**
+ * Manages the custom-prefix (/data/data/dev.kwuo.app/files/usr) aarch64 bootstrap.
+ */
+class BootstrapManager(private val context: Context) {
+
+    val prefixDir: File = File(context.filesDir, "usr")
+    val binDir: File = File(prefixDir, "bin")
+    val libDir: File = File(prefixDir, "lib")
+    val tmpDir: File = File(prefixDir, "tmp")
+    val bashBinary: File = File(binDir, "bash")
+
+    fun isInstalled(): Boolean = bashBinary.exists() && bashBinary.canExecute()
+
+    fun preferredShell(): String = if (isInstalled()) bashBinary.absolutePath else "/system/bin/sh"
+
+    fun applyEnvironment(env: MutableMap<String, String>) {
+        if (!isInstalled()) return
+        tmpDir.mkdirs()
+        env["PREFIX"] = prefixDir.absolutePath
+        env["HOME"] = context.filesDir.absolutePath
+        env["TMPDIR"] = tmpDir.absolutePath
+        val existingPath = env["PATH"].orEmpty()
+        env["PATH"] = if (existingPath.isNotBlank()) {
+            "${binDir.absolutePath}:$existingPath"
+        } else {
+            "${binDir.absolutePath}:/system/bin:/system/xbin"
+        }
+        val existingLd = env["LD_LIBRARY_PATH"].orEmpty()
+        env["LD_LIBRARY_PATH"] = if (existingLd.isNotBlank()) {
+            "${libDir.absolutePath}:$existingLd"
+        } else {
+            libDir.absolutePath
+        }
+        env["TERM"] = "xterm-256color"
+        env["LANG"] = "en_US.UTF-8"
+    }
+
+    /**
+     * Extracts a Termux-format bootstrap-aarch64.zip into filesDir/usr and replays SYMLINKS.txt.
+     */
+    fun installFromZip(zipFile: File, onProgress: (String) -> Unit = {}): Result<Unit> = runCatching {
+        onProgress("Preparing ${prefixDir.absolutePath}...")
+        if (prefixDir.exists()) {
+            prefixDir.deleteRecursively()
+        }
+        prefixDir.mkdirs()
+
+        val symlinks = mutableListOf<Pair<String, String>>()
+        val buffer = ByteArray(16 * 1024)
+        var count = 0
+
+        ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val name = entry.name.trimStart('/')
+                if (name == "SYMLINKS.txt") {
+                    val text = zis.readBytes().toString(Charsets.UTF_8)
+                    text.lineSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && it.contains('←') }
+                        .forEach { line ->
+                            val idx = line.indexOf('←')
+                            val target = line.substring(0, idx)
+                            val linkPath = line.substring(idx + 1)
+                            symlinks.add(target to linkPath)
+                        }
+                } else if (name.isNotEmpty()) {
+                    val outFile = File(prefixDir, name)
+                    if (!outFile.canonicalPath.startsWith(prefixDir.canonicalPath)) {
+                        throw SecurityException("Zip path traversal detected: $name")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read <= 0) break
+                                fos.write(buffer, 0, read)
+                            }
+                        }
+                        if (name.startsWith("bin/") ||
+                            name.startsWith("libexec/") ||
+                            name.startsWith("lib/apt/methods/") ||
+                            name.endsWith(".so")
+                        ) {
+                            outFile.setExecutable(true, false)
+                        }
+                    }
+                }
+                count++
+                if (count % 250 == 0) {
+                    onProgress("Extracted $count files...")
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+
+        onProgress("Linking ${symlinks.size} symlinks...")
+        for ((target, relLink) in symlinks) {
+            val linkFile = File(prefixDir, relLink)
+            linkFile.parentFile?.mkdirs()
+            if (linkFile.exists()) linkFile.delete()
+            Os.symlink(target, linkFile.absolutePath)
+        }
+        tmpDir.mkdirs()
+        onProgress("Bootstrap ready.")
+    }
+}
