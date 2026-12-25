@@ -172,10 +172,17 @@ Bring `FullScreenTerminal` to full Termux quality:
 
 ## 4. Phased Implementation Plan
 
-| Phase | Scope | Exit Criterion |
-|-------|-------|----------------|
-| **Phase 1: Core Session Unification** | Per-tab `SessionRuntime` wrapping single persistent `TerminalSession` + `MarkSplitter` + `BlockAssembler`; share `TerminalEmulator` with `FullScreenTerminal`; wire `onTextChanged` → `onScreenUpdated()`; stop killing session on `onDispose`. | `opencode`, `vim`, `tmux`, and `ssh` render flawlessly in Full Terminal; switching Chat ↔ Term never kills or blanks the session. |
-| **Phase 2: Interactive Prompts & Echo UX** | `PromptDetector` + unit tests; highlighted `Yes`/`No`, `Continue`, and `Secret` prompt cards; smart SSH echo-off UX. | SSH host-key `yes/no` prompt is unmistakable and one-tap; normal SSH prompts are never falsely locked into `Hidden ON`. |
-| **Phase 3: Full-Screen Terminal Parity** | Complete `TerminalViewClient` (copy/paste, bell, latching `Ctrl`/`Alt`/`Shift`, extra-keys bar, pinch-to-zoom, hardware keys, mouse passthrough), palette-mapped 16-color `TerminalColors`, dynamic `TIOCSWINSZ` in both Chat & Full modes. | Side-by-side parity with Termux on `opencode`, `vim`, `htop`, and `tmux`. |
-| **Phase 4: Rich Chat Output & Composer** | ANSI-to-`AnnotatedString` renderer + in-place `\r` progress bars + bundled box-drawing monospace font; smart scroll pill; output ring buffer; history ↑/↓, tab-complete, multi-line composer. | OpenCode installer and `git diff` / `apt` render crisp, colorful, and properly wrapped in Chat cards. |
-| **Phase 5: Persistence, Polish & CI Gate** | Room migration with FTS search and per-tab history; Markdown export; haptics & TalkBack descriptions; CI test + lint + 16 KB ELF gate; full on-device checklist pass. | All 12 verification checks pass on physical hardware. |
+| Phase | Scope | Status | Exit Criterion |
+|-------|-------|--------|----------------|
+| **Phase 1: Core Session Unification** | Per-tab `SessionRuntime` wrapping single persistent `TerminalSession` + `RawOutputFilter` + `MarkSplitter` + `BlockAssembler`; share `TerminalEmulator` with `FullScreenTerminal`; wire `onTextChanged` → `onScreenUpdated()`; stop killing session on `onDispose`. | **Implemented** (`52527a8`; on-device verification pending) | `opencode`, `vim`, `tmux`, and `ssh` render flawlessly in Full Terminal; switching Chat ↔ Term never kills or blanks the session. |
+| **Phase 2: Interactive Prompts & Echo UX** | `PromptDetector` + unit tests; highlighted `Yes`/`No`, `Continue`, and `Secret` prompt cards; smart SSH echo-off UX. | **Implemented** (on-device verification pending) | SSH host-key `yes/no` prompt is unmistakable and one-tap; normal SSH prompts are never falsely locked into `Hidden ON`. |
+| **Phase 3: Full-Screen Terminal Parity** | Complete `TerminalViewClient` (copy/paste, bell, latching `Ctrl`/`Alt`/`Shift`, extra-keys bar, pinch-to-zoom, hardware keys, mouse passthrough), palette-mapped 16-color `TerminalColors`, dynamic `TIOCSWINSZ` in both Chat & Full modes. | **Mostly implemented** (Chat-mode dynamic `TIOCSWINSZ` and `Ctrl+Shift+C/V` / volume-key bindings open) | Side-by-side parity with Termux on `opencode`, `vim`, `htop`, and `tmux`. |
+| **Phase 4: Rich Chat Output & Composer** | `AnsiParser` → Compose `AnnotatedString` (`AnsiCompose`), 256 KB ring buffer, smart scroll pill (`↓ New output`), sticky `cwd` dividers, history ↑/↓, `TabCompleter` + chips, `ExitCodeExplainer`, `Term` quick action. | **Mostly implemented** (256/TrueColor/bg/inverse SGR, multi-line composer, and bundled box-drawing font open) | OpenCode installer and `git diff` / `apt` render crisp, colorful, and properly wrapped in Chat cards. |
+| **Phase 5: Persistence, Polish & CI Gate** | Room + FTS4 (`KwuoDatabase` / `SessionStore`) with legacy `kwuo-session.json` migration; `MarkdownExporter`; tab status dots; CI unit test gate. | **Mostly implemented** (emulator unit tests, `:app:lintRelease`, 16 KB ELF check, haptics, and full on-device checklist pass open) | All 12 verification checks pass on physical hardware. |
+
+### Human-Owned Release Items (Tracked Outside Git)
+- Name clearance & licence selection
+- Production release signing keystore (`KWUO_KEYSTORE_BASE64`, `KWUO_KEYSTORE_PASS`, `KWUO_KEY_ALIAS`, `KWUO_KEY_PASS`)
+- Play / developer verification metadata
+- API keys (if smart-match proxy is enabled)
+- Spending & beta testers
