@@ -55,6 +55,7 @@ import dev.kwuo.catalog.DefaultCatalog
 import dev.kwuo.catalog.KeywordSearch
 import dev.kwuo.session.BlockStatus
 import dev.kwuo.session.CommandBlock
+import dev.kwuo.session.PromptDetector
 import dev.kwuo.session.RiskAssessment
 import dev.kwuo.session.RiskChecker
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -291,8 +292,9 @@ fun KwuoScreen(
     }
 
     val lastOutput = visibleBlocks.lastOrNull()?.output.orEmpty()
-    val showYesNoPrompt = runningCommand != null &&
-        Regex("""\[[yY]/[nN]\]\s*$""").containsMatchIn(lastOutput.trimEnd())
+    val detectedPrompt = remember(runningCommand, lastOutput) {
+        if (runningCommand != null) PromptDetector.detect(lastOutput) else null
+    }
 
     fun copyText(label: String, text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -628,16 +630,67 @@ fun KwuoScreen(
             }
         }
 
-        // [y/N] quick prompt buttons when detected
-        if (showYesNoPrompt) {
-            Row(
+        // High-contrast interactive prompt card (SSH yes/no, y/N, password, continue)
+        detectedPrompt?.let { prompt ->
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.warning.copy(alpha = 0.16f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SmallPill("Yes", palette.success, palette.surfaceAlt) { onSendStdin("y", false) }
-                SmallPill("No", palette.danger, palette.surfaceAlt) { onSendStdin("n", false) }
+                Text(
+                    text = when (prompt.kind) {
+                        PromptDetector.Kind.YES_NO_WORD -> "Confirmation required"
+                        PromptDetector.Kind.Y_N -> "Confirm action"
+                        PromptDetector.Kind.SECRET -> "Secret input required (never saved)"
+                        PromptDetector.Kind.CONTINUE -> "Waiting to continue"
+                    },
+                    color = palette.warning,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = prompt.message,
+                    color = palette.textPrimary,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                when (prompt.kind) {
+                    PromptDetector.Kind.YES_NO_WORD -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SmallPill("Yes", palette.userBubbleText, palette.success) { onSendStdin("yes", false) }
+                            SmallPill("No", palette.danger, palette.surface) { onSendStdin("no", false) }
+                        }
+                    }
+                    PromptDetector.Kind.Y_N -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SmallPill("Yes (y)", palette.userBubbleText, palette.success) { onSendStdin("y", false) }
+                            SmallPill("No (n)", palette.danger, palette.surface) { onSendStdin("n", false) }
+                            if (prompt.defaultYes != null) {
+                                SmallPill(
+                                    if (prompt.defaultYes == true) "Enter (Yes)" else "Enter (No)",
+                                    palette.textPrimary,
+                                    palette.surface,
+                                ) { onSendStdin("", false) }
+                            }
+                        }
+                    }
+                    PromptDetector.Kind.CONTINUE -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SmallPill("Continue (Enter)", palette.userBubbleText, palette.userBubble) {
+                                onSendStdin("", false)
+                            }
+                        }
+                    }
+                    PromptDetector.Kind.SECRET -> {
+                        // Composer handles hidden input; banner keeps it unmistakable.
+                    }
+                }
             }
         }
 
