@@ -186,8 +186,8 @@ class SessionService : Service() {
                 session.setRawOutputFilter { buffer, length ->
                     onRawPtyBytes(buffer, length)
                 }
-                // Initialize emulator eagerly so Chat mode can write commands before FullScreenTerminal ever opens.
-                session.ensureEmulatorInitialized(80, 24)
+                // Initialize emulator eagerly using the measured Chat mode size before FullScreenTerminal opens.
+                session.ensureEmulatorInitialized(chatColumns, chatRows)
                 ptyNativeAvailable = true
                 terminalSession = session
                 lastMergedAssemblerCount = assembler.blocks().size
@@ -495,6 +495,12 @@ class SessionService : Service() {
     @Volatile
     private var ptyNativeAvailable: Boolean? = null
 
+    @Volatile
+    private var chatColumns: Int = 80
+
+    @Volatile
+    private var chatRows: Int = 24
+
     private var sessionCounter = 1
     private val runtimes = LinkedHashMap<String, SessionRuntime>()
 
@@ -563,6 +569,24 @@ class SessionService : Service() {
 
     fun restoreActiveHeadlessClient() {
         activeRuntime()?.restoreHeadlessClient()
+    }
+
+    /**
+     * Resizes the active tab's PTY in Chat mode based on measured card width / glyph width.
+     * Skipped while alt-screen is active so FullScreenTerminal keeps control of dimensions.
+     */
+    fun updateChatSize(columns: Int, rows: Int) {
+        val clampedCols = columns.coerceIn(MIN_CHAT_COLUMNS, MAX_CHAT_COLUMNS)
+        val clampedRows = rows.coerceIn(MIN_CHAT_ROWS, MAX_CHAT_ROWS)
+        if (clampedCols == chatColumns && clampedRows == chatRows) return
+        chatColumns = clampedCols
+        chatRows = clampedRows
+        val rt = activeRuntime() ?: return
+        if (rt.altScreenActive) return
+        val session = rt.terminalSession ?: return
+        if (session.isRunning) {
+            runCatching { session.updateSize(clampedCols, clampedRows, 0, 0) }
+        }
     }
 
     fun newSession() {
@@ -897,6 +921,13 @@ class SessionService : Service() {
         nm.notify(NOTIFICATION_ID, buildNotification(text))
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW || level >= TRIM_MEMORY_UI_HIDDEN) {
+            AnsiCompose.clearCache()
+        }
+    }
+
     override fun onDestroy() {
         wakeLock?.let { if (it.isHeld) it.release() }
         runtimes.values.forEach { rt ->
@@ -911,6 +942,10 @@ class SessionService : Service() {
         const val CHANNEL_ID = "kwuo_session_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_EXIT = "dev.kwuo.app.ACTION_EXIT"
+        const val MIN_CHAT_COLUMNS = 40
+        const val MAX_CHAT_COLUMNS = 200
+        const val MIN_CHAT_ROWS = 12
+        const val MAX_CHAT_ROWS = 120
         private const val MAX_RING_CHARS = 256 * 1024
 
         private val rng = SecureRandom()

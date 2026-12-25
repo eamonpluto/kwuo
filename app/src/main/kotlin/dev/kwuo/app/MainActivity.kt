@@ -38,8 +38,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -49,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -184,6 +188,7 @@ class MainActivity : ComponentActivity() {
                         onSearchFts = { query -> svc?.searchHistoryFts(query) ?: emptyList() },
                         onListBin = { svc?.listBin() ?: emptyList() },
                         onRestoreBin = { svc?.restoreFromBin(it) ?: false },
+                        onChatTerminalResize = { cols, rows -> svc?.updateChatSize(cols, rows) },
                     )
                 }
             }
@@ -201,6 +206,13 @@ class MainActivity : ComponentActivity() {
             isBound = false
         }
         super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW || level >= TRIM_MEMORY_UI_HIDDEN) {
+            AnsiCompose.clearCache()
+        }
     }
 }
 
@@ -237,8 +249,12 @@ fun KwuoScreen(
     onSearchFts: suspend (String) -> List<CommandBlock>,
     onListBin: () -> List<File>,
     onRestoreBin: (File) -> Boolean,
+    onChatTerminalResize: (Int, Int) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -386,6 +402,26 @@ fun KwuoScreen(
     }
     val detectedPrompt = remember(runningCommand, lastOutput) {
         if (runningCommand != null) PromptDetector.detect(lastOutput) else null
+    }
+
+    // Subtle haptic feedback when an interactive prompt appears.
+    LaunchedEffect(detectedPrompt?.kind, detectedPrompt?.message) {
+        if (detectedPrompt != null) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    // Subtle haptic feedback when a command newly transitions to FAILED (skip initial history).
+    val seenFailedIds = remember(activeSessionId) { mutableStateOf<Set<String>?>(null) }
+    val currentFailedIds = remember(blocks) {
+        blocks.asSequence().filter { it.status == BlockStatus.FAILED }.map { it.id }.toSet()
+    }
+    LaunchedEffect(currentFailedIds, activeSessionId) {
+        val prev = seenFailedIds.value
+        if (prev != null && (currentFailedIds - prev).isNotEmpty()) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+        seenFailedIds.value = currentFailedIds
     }
 
     fun copyText(label: String, text: String) {
@@ -753,12 +789,31 @@ fun KwuoScreen(
             }
         }
 
-        // Thread with floating "↓ New output" pill when scrolled up
-        Box(
+        // Thread with dynamic PTY sizing and floating "↓ New output" pill when scrolled up
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
+            val glyphWidthPx = remember(density, textMeasurer) {
+                val measured = textMeasurer.measure(
+                    text = "M",
+                    style = TextStyle(fontFamily = KwuoMonoFont, fontSize = 12.sp),
+                )
+                measured.size.width.toFloat().coerceAtLeast(1f)
+            }
+            val innerWidthPx = with(density) { (maxWidth - 56.dp).toPx().coerceAtLeast(0f) } // 16dp list + 12dp card padding each side
+            val innerHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(0f) }
+            val lineHeightPx = with(density) { 17.sp.toPx().coerceAtLeast(1f) }
+            val measuredCols = (innerWidthPx / glyphWidthPx).toInt()
+                .coerceIn(SessionService.MIN_CHAT_COLUMNS, SessionService.MAX_CHAT_COLUMNS)
+            val measuredRows = (innerHeightPx / lineHeightPx).toInt()
+                .coerceIn(SessionService.MIN_CHAT_ROWS, SessionService.MAX_CHAT_ROWS)
+
+            LaunchedEffect(measuredCols, measuredRows) {
+                onChatTerminalResize(measuredCols, measuredRows)
+            }
+
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -767,6 +822,45 @@ fun KwuoScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(vertical = 10.dp),
             ) {
+                if (visibleBlocks.isEmpty() && searchQuery.isBlank()) {
+                    item(key = "onboarding") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.surface)
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Ready when you are",
+                                color = palette.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Try a safe starter command or switch to Ask to search the offline catalog.",
+                                color = palette.textMuted,
+                                fontSize = 12.sp,
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                SmallPill("ls -la", palette.accent, palette.surfaceAlt) {
+                                    onRunCommand("ls -la")
+                                }
+                                SmallPill("python --version", palette.accent, palette.surfaceAlt) {
+                                    onRunCommand("python --version")
+                                }
+                                SmallPill("pkg search", palette.accent, palette.surfaceAlt) {
+                                    input = "pkg search "
+                                    mode = ComposerMode.CMD
+                                }
+                            }
+                        }
+                    }
+                }
                 itemsIndexed(visibleBlocks, key = { _, b -> b.id }) { idx, block ->
                     val prevCwd = if (idx > 0) visibleBlocks[idx - 1].cwd else ""
                     val showCwdDivider = block.cwd.isNotBlank() && block.cwd != prevCwd && idx > 0
@@ -777,7 +871,7 @@ fun KwuoScreen(
                                 text = "cwd · ${block.cwd}",
                                 color = palette.textMuted,
                                 fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = KwuoMonoFont,
                                 modifier = Modifier.padding(start = 4.dp, top = 2.dp),
                             )
                         }
@@ -853,7 +947,7 @@ fun KwuoScreen(
                     text = prompt.message,
                     color = palette.textPrimary,
                     fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = KwuoMonoFont,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -970,7 +1064,7 @@ fun KwuoScreen(
                 .fillMaxWidth()
                 .background(palette.surface)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (runningCommand == null) {
@@ -992,6 +1086,7 @@ fun KwuoScreen(
                 }
             }
 
+            val isSecretInput = runningCommand != null && echoOff
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -1002,7 +1097,7 @@ fun KwuoScreen(
                 if (input.isEmpty()) {
                     Text(
                         text = when {
-                            runningCommand != null && echoOff -> "Hidden input (never saved)…"
+                            isSecretInput -> "Hidden input (never saved)…"
                             runningCommand != null -> "Reply to $runningCommand…"
                             mode == ComposerMode.ASK -> "Ask what you want to do…"
                             else -> "Type a shell command…"
@@ -1016,18 +1111,19 @@ fun KwuoScreen(
                 BasicTextField(
                     value = input,
                     onValueChange = { input = it },
-                    singleLine = true,
+                    singleLine = isSecretInput,
+                    maxLines = if (isSecretInput) 1 else 6,
                     textStyle = TextStyle(
                         color = palette.textPrimary,
                         fontSize = 14.sp,
                         fontFamily = if (mode == ComposerMode.CMD && runningCommand == null) {
-                            FontFamily.Monospace
+                            KwuoMonoFont
                         } else {
                             FontFamily.Default
                         },
                     ),
                     cursorBrush = SolidColor(palette.accent),
-                    visualTransformation = if (runningCommand != null && echoOff) {
+                    visualTransformation = if (isSecretInput) {
                         PasswordVisualTransformation()
                     } else {
                         VisualTransformation.None
@@ -1036,7 +1132,9 @@ fun KwuoScreen(
                         capitalization = KeyboardCapitalization.None,
                         autoCorrect = false,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 120.dp),
                 )
             }
 
@@ -1103,7 +1201,7 @@ fun KwuoScreen(
                     Text(
                         cmd,
                         color = palette.textPrimary,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = KwuoMonoFont,
                         fontSize = 13.sp,
                     )
                     assessment.reasons.forEach { reason ->
@@ -1212,13 +1310,48 @@ fun KwuoScreen(
                             .padding(vertical = 4.dp),
                     )
 
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Userland bootstrap", color = palette.textPrimary, fontSize = 14.sp)
                         Text(
-                            "App ID: dev.kwuo.app (API 28 Route A). Custom-prefix aarch64 package repo not bundled in this build.",
+                            bootstrapStatus
+                                ?: "Refreshes filesDir/usr from the latest release while preserving \$HOME.",
                             color = palette.textMuted,
                             fontSize = 11.sp,
                         )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.surfaceAlt)
+                                .clickable(enabled = !bootstrapBusy) {
+                                    bootstrapBusy = true
+                                    bootstrapStatus = "Repairing userland..."
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            bootstrapManager.downloadAndInstallFromUrl { msg ->
+                                                bootstrapStatus = msg
+                                            }
+                                        }
+                                        bootstrapBusy = false
+                                        res.onSuccess {
+                                            bootstrapInstalled = bootstrapManager.isInstalled()
+                                            bootstrapStatus = "Repaired. \$HOME preserved."
+                                            showSettings = false
+                                            showRestartPrompt = true
+                                            Toast.makeText(context, "Userland repaired", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { e ->
+                                            bootstrapStatus = e.message ?: "Repair failed"
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = if (bootstrapBusy) "Repairing…" else "Repair bootstrap",
+                                color = if (bootstrapBusy) palette.textMuted else palette.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
 
                     Text(
@@ -1329,7 +1462,7 @@ private fun SmallPill(
             .clickable { onClick() }
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
-        Text(text = label, color = textColor, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        Text(text = label, color = textColor, fontSize = 12.sp, fontFamily = KwuoMonoFont)
     }
 }
 
@@ -1383,7 +1516,7 @@ private fun CommandBlockItem(
                 Text(
                     text = block.command,
                     color = palette.userBubbleText,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = KwuoMonoFont,
                     fontSize = 13.sp,
                 )
             }
@@ -1437,7 +1570,7 @@ private fun CommandBlockItem(
                     Text(
                         text = annotatedOutput,
                         color = palette.textPrimary,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = KwuoMonoFont,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                     )

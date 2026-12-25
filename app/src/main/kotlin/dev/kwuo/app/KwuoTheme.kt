@@ -6,6 +6,18 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+
+/**
+ * Bundled monospace font with complete box-drawing (U+2500..U+257F) and block-element
+ * (U+2580..U+259F) glyph coverage so tables, progress bars, and TUI banners render cleanly.
+ */
+val KwuoMonoFont: FontFamily = FontFamily(
+    Font(R.font.dejavu_sans_mono, FontWeight.Normal),
+    Font(R.font.dejavu_sans_mono_bold, FontWeight.Bold),
+)
 
 enum class KwuoThemeId(val label: String) {
     DARK("Dark"),

@@ -1,6 +1,7 @@
 package dev.kwuo.app
 
 import android.graphics.Color as AndroidColor
+import android.util.LruCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.AnnotatedString
@@ -14,10 +15,20 @@ import com.termux.terminal.TextStyle
 import dev.kwuo.session.AnsiParser
 
 /**
- * Shared 16-color ANSI theme mapping used by both Chat cards (AnsiParser -> AnnotatedString)
+ * Shared ANSI theme mapping used by both Chat cards (AnsiParser -> AnnotatedString)
  * and Full-Screen TerminalView (TerminalColors).
+ *
+ * Includes a bounded [LruCache] cleared from `onTrimMemory` under memory pressure.
  */
 object AnsiCompose {
+
+    private const val MAX_CACHE_ENTRIES = 128
+
+    private val annotatedCache = LruCache<String, AnnotatedString>(MAX_CACHE_ENTRIES)
+
+    fun clearCache() {
+        annotatedCache.evictAll()
+    }
 
     fun ansiPaletteHex(isLight: Boolean): IntArray = if (isLight) {
         intArrayOf(
@@ -71,31 +82,63 @@ object AnsiCompose {
         return colors
     }
 
-    fun toAnnotatedString(raw: String, palette: KwuoPalette): AnnotatedString {
-        val parsed = AnsiParser.parse(raw)
-        if (parsed.spans.isEmpty()) {
-            return AnnotatedString(parsed.text)
+    private fun resolveColor(
+        rgb: Int?,
+        index: Int?,
+        ansiInts: IntArray,
+    ): Color? = when {
+        rgb != null -> Color(0xFF000000L or (rgb.toLong() and 0xFFFFFFL))
+        index != null && index in ansiInts.indices -> Color(ansiInts[index])
+        index != null -> AnsiParser.xterm256ToRgb(index)?.let {
+            Color(0xFF000000L or (it.toLong() and 0xFFFFFFL))
         }
-        val ansiInts = ansiPaletteHex(palette.isLight)
-        return buildAnnotatedString {
-            append(parsed.text)
-            for (span in parsed.spans) {
-                val s = span.style
-                val baseColor = s.fgColorIndex?.let { idx ->
-                    if (idx in ansiInts.indices) Color(ansiInts[idx]) else palette.textPrimary
-                } ?: palette.textPrimary
-                val finalColor = if (s.dim) baseColor.copy(alpha = 0.65f) else baseColor
-                addStyle(
-                    style = SpanStyle(
-                        color = finalColor,
-                        fontWeight = if (s.bold) FontWeight.Bold else null,
-                        fontStyle = if (s.italic) FontStyle.Italic else null,
-                        textDecoration = if (s.underline) TextDecoration.Underline else null,
-                    ),
-                    start = span.start.coerceIn(0, parsed.text.length),
-                    end = span.end.coerceIn(0, parsed.text.length),
-                )
+        else -> null
+    }
+
+    fun toAnnotatedString(raw: String, palette: KwuoPalette): AnnotatedString {
+        if (raw.isEmpty()) return AnnotatedString("")
+        val cacheable = raw.length <= 16_384
+        val cacheKey = if (cacheable) "${palette.id.name}:${raw.hashCode()}:${raw.length}:$raw" else null
+        if (cacheKey != null) {
+            annotatedCache.get(cacheKey)?.let { return it }
+        }
+
+        val parsed = AnsiParser.parse(raw)
+        val result = if (parsed.spans.isEmpty()) {
+            AnnotatedString(parsed.text)
+        } else {
+            val ansiInts = ansiPaletteHex(palette.isLight)
+            buildAnnotatedString {
+                append(parsed.text)
+                for (span in parsed.spans) {
+                    val s = span.style
+                    val rawFg = resolveColor(s.fgRgb, s.fgColorIndex, ansiInts)
+                    val rawBg = resolveColor(s.bgRgb, s.bgColorIndex, ansiInts)
+
+                    val (resolvedFg, resolvedBg) = if (s.inverse) {
+                        (rawBg ?: palette.surface) to (rawFg ?: palette.textPrimary)
+                    } else {
+                        (rawFg ?: palette.textPrimary) to rawBg
+                    }
+                    val finalFg = if (s.dim) resolvedFg.copy(alpha = 0.65f) else resolvedFg
+                    addStyle(
+                        style = SpanStyle(
+                            color = finalFg,
+                            background = resolvedBg ?: Color.Unspecified,
+                            fontWeight = if (s.bold) FontWeight.Bold else null,
+                            fontStyle = if (s.italic) FontStyle.Italic else null,
+                            textDecoration = if (s.underline) TextDecoration.Underline else null,
+                        ),
+                        start = span.start.coerceIn(0, parsed.text.length),
+                        end = span.end.coerceIn(0, parsed.text.length),
+                    )
+                }
             }
         }
+
+        if (cacheKey != null) {
+            annotatedCache.put(cacheKey, result)
+        }
+        return result
     }
 }

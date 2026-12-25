@@ -49,7 +49,10 @@ jobs:
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
       - name: Run unit tests
-        run: gradle :core-session:test :core-catalog:test --no-daemon
+        run: gradle :core-session:test :core-catalog:test :core-terminal:terminal-emulator:testDebugUnitTest --no-daemon
+
+      - name: Run release lint
+        run: gradle :app:lintRelease --no-daemon
 
       - name: Build release APK
         env:
@@ -59,10 +62,35 @@ jobs:
           KWUO_KEY_PASS: ${{ secrets.KWUO_KEY_PASS }}
         run: gradle :app:assembleRelease --no-daemon
 
-      - name: Verify libtermux.so is bundled in APK
+      - name: Verify libtermux.so and 16 KB ELF alignment
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
           unzip -l "$APK" | grep 'lib/arm64-v8a/libtermux.so'
+          CHECK_DIR="${RUNNER_TEMP}/elf-check"
+          rm -rf "$CHECK_DIR" && mkdir -p "$CHECK_DIR"
+          unzip -q -o "$APK" 'lib/arm64-v8a/libtermux.so' -d "$CHECK_DIR"
+          SO="${CHECK_DIR}/lib/arm64-v8a/libtermux.so"
+          READELF=$(command -v llvm-readelf || find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-readelf | head -n 1 || command -v readelf)
+          echo "Using $READELF"
+          "$READELF" -l "$SO"
+          BAD=$(
+            "$READELF" -lW "$SO" | awk '
+              $1 == "LOAD" {
+                align = $NF
+                sub(/^0x/, "", align)
+                cmd = "printf %d 0x" align
+                cmd | getline val
+                close(cmd)
+                if (val < 16384) print $0
+              }
+            '
+          )
+          if [ -n "$BAD" ]; then
+            echo "::error::libtermux.so has LOAD segment(s) below 16 KB alignment:"
+            echo "$BAD"
+            exit 1
+          fi
+          rm -rf "$CHECK_DIR"
 
       - name: Remove temporary keystore
         if: always() && steps.keystore.outputs.configured == 'true'

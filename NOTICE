@@ -5,3 +5,7 @@ This product includes software developed by the Termux project:
 - terminal-emulator (Apache License 2.0)
 - terminal-view (Apache License 2.0)
 https://github.com/termux/termux-app
+
+This product bundles DejaVu Sans Mono (Regular and Bold) from the DejaVu Fonts project
+under the Bitstream Vera / DejaVu Fonts License:
+https://dejavu-fonts.github.io/

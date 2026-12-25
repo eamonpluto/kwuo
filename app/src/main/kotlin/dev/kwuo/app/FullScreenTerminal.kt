@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.res.ResourcesCompat
 import com.termux.terminal.TerminalColors
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
@@ -216,6 +217,9 @@ fun FullScreenTerminal(
                     TerminalView(ctx, null).apply {
                         setBackgroundColor(palette.background.toArgb())
                         setTextSize(spToPx(fontSizeSp))
+                        ResourcesCompat.getFont(ctx, R.font.dejavu_sans_mono)?.let { tf ->
+                            setTypeface(tf)
+                        }
                         isFocusable = true
                         isFocusableInTouchMode = true
                         attachSession(session)
@@ -241,6 +245,40 @@ fun FullScreenTerminal(
                             override fun copyModeChanged(copyMode: Boolean) {}
 
                             override fun onKeyDown(keyCode: Int, e: KeyEvent?, s: TerminalSession?): Boolean {
+                                // Volume keys act as one-shot Ctrl (down) and Alt (up) modifiers.
+                                if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                                    ctrlLatched = !ctrlLatched
+                                    return true
+                                }
+                                if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                                    altLatched = !altLatched
+                                    return true
+                                }
+                                // Hardware keyboard Ctrl+Shift+C / Ctrl+Shift+V clipboard shortcuts.
+                                if (e != null && e.isCtrlPressed && e.isShiftPressed) {
+                                    when (keyCode) {
+                                        KeyEvent.KEYCODE_C -> {
+                                            val tv = terminalViewRef
+                                            val selected = tv?.selectedText?.takeIf { it.isNotEmpty() }
+                                                ?: tv?.storedSelectedText?.takeIf { it.isNotEmpty() }
+                                            if (!selected.isNullOrEmpty()) {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(ClipData.newPlainText("Kwuo terminal", selected))
+                                                tv?.unsetStoredSelectedText()
+                                                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                                            }
+                                            return true
+                                        }
+                                        KeyEvent.KEYCODE_V -> {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            val pasteText = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                                            if (!pasteText.isNullOrEmpty()) {
+                                                s?.write(pasteText)
+                                            }
+                                            return true
+                                        }
+                                    }
+                                }
                                 return false
                             }
 
@@ -346,7 +384,7 @@ private fun ExtraKeyChip(
             text = label,
             color = fg,
             fontSize = 12.sp,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = KwuoMonoFont,
             fontWeight = FontWeight.Medium,
         )
     }
