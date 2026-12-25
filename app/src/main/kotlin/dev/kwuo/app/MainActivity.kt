@@ -233,9 +233,18 @@ fun KwuoScreen(
     var dismissBootstrapCard by remember { mutableStateOf(false) }
     var showRestartPrompt by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isEchoEnabled, runningCommand) {
-        if (runningCommand != null && !isEchoEnabled) {
-            echoOff = true
+    val lastOutputForEcho = blocks.lastOrNull()?.output.orEmpty()
+    LaunchedEffect(isEchoEnabled, runningCommand, lastOutputForEcho) {
+        if (runningCommand == null) {
+            echoOff = false
+        } else {
+            val prompt = PromptDetector.detect(lastOutputForEcho)
+            echoOff = when {
+                prompt?.kind == PromptDetector.Kind.SECRET -> true
+                !isEchoEnabled && !PromptDetector.isLikelyRemoteSshEchoOff(runningCommand, isEchoEnabled, prompt) -> true
+                isEchoEnabled -> false
+                else -> false
+            }
         }
     }
 
