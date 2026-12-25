@@ -1,0 +1,34 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: aarch64
+Codename: stable
+Components: main
+Date: Fri, 25 Dec 2026 08:18:48 +0000
+Description: Kwuo custom-prefix apt repository (dev.kwuo.app)
+Label: Kwuo
+Origin: Kwuo
+Suite: stable
+MD5Sum:
+ b68770d022de19cf752c2e58973a69f7              196 Release
+ 6dc3648aafb865bdd32e1223a3691040           104964 main/binary-aarch64/Packages
+ 4733458815c1cd5360c42fb8b16ca397            34484 main/binary-aarch64/Packages.gz
+SHA1:
+ 29481dfe348ec626d5941491448d6c6f817df810              196 Release
+ 1d181ab800997c36540e35faa1f7e64ccf1e34d2           104964 main/binary-aarch64/Packages
+ 74f071af2ed032cffb6b2138329112cb5b096eb3            34484 main/binary-aarch64/Packages.gz
+SHA256:
+ d340b8c56f20b44ae5616071b1e58bbdad52168981923a50c6f06256a128c85b              196 Release
+ c988d97fede97fcf899d83a229b8c2b2ab37e7551612c19ed19d4a2dc872870a           104964 main/binary-aarch64/Packages
+ 5b1061c5cfbfd1ecd807a5c0d7e536728477fb3862e7ca557a83f0fa38587443            34484 main/binary-aarch64/Packages.gz
+SHA512:
+ 3c8d2da5b53a5894e18dadb57748d060f5fa14e955d641b7dbc5e7448d14d767454e43731a05e7ded62f2d7e5828d9bccab34d801a4986a03351edd95db90bc3              196 Release
+ 5f6e4d833e44d960f58b7b3779c8e6881fe8c4295e6ee254e2bd2dec8c715da8db86e2b47586249be15fb5f582b4a4260cd7de4a1ae8ed48228bc31eaae0aba5           104964 main/binary-aarch64/Packages
+ 258882eda56f6c734f5b66755792ea966222b5fb2c1cc74c6422f4ddeb06a0cfaeaf63fbeb98ea2884d6db9ebdd838450c4e38e29e5fbd9996d108d8699ac7b5            34484 main/binary-aarch64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQQUeXjeZoBuP/BTHeOl9CGtCCHqKgUCay4m6AAKCRCl9CGtCCHq
+KtU6AQCYlu7h8HzhrW2g/EHsv2W0K+0axqGyI0YUEjkJcOU4WgEA9nHtaF/IRgkx
+Iibu80TYDzPowAvd/Yu82F5oAeo0vgQ=
+=fa+I
+-----END PGP SIGNATURE-----
