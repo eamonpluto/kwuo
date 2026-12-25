@@ -134,7 +134,7 @@ class BootstrapManager(private val context: Context) {
 
     /**
      * Installs a POSIX sh `pkg` shim that delegates directly to `apt` against Kwuo's
-     * configured apt repo, bypassing Termux's mirror-group scan ($PREFIX/etc/termux/mirrors/*).
+     * configured apt repo, bypassing Termux's mirror-group scan ($PREFIX/etc/termux/mirrors/).
      * Re-applied if a termux-tools upgrade overwrites bin/pkg.
      */
     private fun ensurePkgShim() {
