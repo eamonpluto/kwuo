@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import dev.kwuo.session.AnsiCleaner
 import dev.kwuo.session.BlockStatus
 import dev.kwuo.session.CommandBlock
 import kotlinx.coroutines.CoroutineScope
@@ -274,7 +275,7 @@ class SessionService : Service() {
                                 }
                                 _isEchoEnabled.value = pty.isEchoEnabled()
                                 outputBuilder.append(chunk)
-                                val snapshot = outputBuilder.toString()
+                                val snapshot = AnsiCleaner.clean(outputBuilder.toString())
                                 withContext(Dispatchers.Main.immediate) {
                                     _blocks.value = _blocks.value.map {
                                         if (it.id == id) it.copy(output = snapshot) else it
@@ -305,7 +306,7 @@ class SessionService : Service() {
                             if (n <= 0) break
                             val chunk = String(buf, 0, n)
                             outputBuilder.append(chunk)
-                            val snapshot = outputBuilder.toString()
+                            val snapshot = AnsiCleaner.clean(outputBuilder.toString())
                             withContext(Dispatchers.Main.immediate) {
                                 _blocks.value = _blocks.value.map {
                                     if (it.id == id) it.copy(output = snapshot) else it
@@ -327,7 +328,7 @@ class SessionService : Service() {
                     activeStdin = null
                 }
             }
-            val finalOutput = outputBuilder.toString().trimEnd()
+            val finalOutput = AnsiCleaner.clean(outputBuilder.toString()).trimEnd()
             val status = when (exitCode) {
                 0 -> BlockStatus.SUCCEEDED
                 130, 143 -> BlockStatus.STOPPED

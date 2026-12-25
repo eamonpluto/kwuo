@@ -83,6 +83,44 @@ jobs:
           PY
 
           cp -rf "$USR"/* "$WORK/out/"
+          mkdir -p "$WORK/out/var/log/apt" \
+                   "$WORK/out/var/cache/apt/archives/partial" \
+                   "$WORK/out/var/lib/apt/lists/partial" \
+                   "$WORK/out/var/lib/dpkg/updates" \
+                   "$WORK/out/var/lib/dpkg/info"
+          if [ -f "$WORK/out/bin/pkg" ] && [ ! -f "$WORK/out/bin/pkg.termux" ]; then
+            mv "$WORK/out/bin/pkg" "$WORK/out/bin/pkg.termux"
+          fi
+          cat > "$WORK/out/bin/pkg" <<'PKG'
+          #!/data/data/dev.kwuo.app/files/usr/bin/sh
+          # kwuo-pkg-shim: delegate pkg commands to apt using Kwuo's configured repo.
+          set -e
+          cmd="$1"
+          if [ -z "$cmd" ]; then
+              echo "Usage: pkg <command> [args...]"
+              echo "Commands: update, upgrade, install, uninstall, reinstall, search, show, files, list-installed, list-all, clean, autoclean, autoremove"
+              exit 1
+          fi
+          shift
+          case "$cmd" in
+              up|upd|update) exec apt update "$@" ;;
+              upg|upgrade) exec apt full-upgrade "$@" ;;
+              i|in|ins|install) exec apt install "$@" ;;
+              un|uni|uninstall|rm|remove) exec apt remove "$@" ;;
+              re|rei|reinstall) exec apt install --reinstall "$@" ;;
+              se|sea|search) exec apt search "$@" ;;
+              sh|sho|show) exec apt show "$@" ;;
+              fi|fil|files) exec dpkg -L "$@" ;;
+              list-i|list-installed) exec apt list --installed "$@" ;;
+              list-a|list-all) exec apt list "$@" ;;
+              cl|cle|clean) exec apt clean "$@" ;;
+              autoc|autoclean) exec apt autoclean "$@" ;;
+              autor|autoremove) exec apt autoremove "$@" ;;
+              *) exec apt "$cmd" "$@" ;;
+          esac
+          PKG
+          sed -i 's/^          //' "$WORK/out/bin/pkg"
+          chmod 0755 "$WORK/out/bin/pkg"
           (
             cd "$WORK/out"
             zip -r -9 "$OUT" . > /dev/null

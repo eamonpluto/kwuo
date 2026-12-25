@@ -23,9 +23,7 @@ class BootstrapManager(private val context: Context) {
 
     fun applyEnvironment(env: MutableMap<String, String>) {
         if (!isInstalled()) return
-        tmpDir.mkdirs()
-        File(prefixDir, "etc/apt/apt.conf.d").mkdirs()
-        File(prefixDir, "etc/apt/preferences.d").mkdirs()
+        ensureRuntimeDirs()
         env["PREFIX"] = prefixDir.absolutePath
         env["HOME"] = context.filesDir.absolutePath
         env["TMPDIR"] = tmpDir.absolutePath
@@ -115,10 +113,44 @@ class BootstrapManager(private val context: Context) {
             if (linkFile.exists()) linkFile.delete()
             Os.symlink(target, linkFile.absolutePath)
         }
+        ensureRuntimeDirs()
+        onProgress("Bootstrap ready.")
+    }
+
+    /**
+     * Ensures runtime directories expected by apt and dpkg exist under $PREFIX.
+     */
+    private fun ensureRuntimeDirs() {
         tmpDir.mkdirs()
         File(prefixDir, "etc/apt/apt.conf.d").mkdirs()
         File(prefixDir, "etc/apt/preferences.d").mkdirs()
-        onProgress("Bootstrap ready.")
+        File(prefixDir, "var/log/apt").mkdirs()
+        File(prefixDir, "var/cache/apt/archives/partial").mkdirs()
+        File(prefixDir, "var/lib/apt/lists/partial").mkdirs()
+        File(prefixDir, "var/lib/dpkg/updates").mkdirs()
+        File(prefixDir, "var/lib/dpkg/info").mkdirs()
+        ensurePkgShim()
+    }
+
+    /**
+     * Installs a POSIX sh `pkg` shim that delegates directly to `apt` against Kwuo's
+     * configured apt repo, bypassing Termux's mirror-group scan ($PREFIX/etc/termux/mirrors/*).
+     * Re-applied if a termux-tools upgrade overwrites bin/pkg.
+     */
+    private fun ensurePkgShim() {
+        val pkgFile = File(binDir, "pkg")
+        if (!binDir.exists()) return
+        val hasMarker = pkgFile.exists() && runCatching {
+            pkgFile.bufferedReader().use { it.readLine()?.contains("kwuo-pkg-shim") == true || it.readLine()?.contains("kwuo-pkg-shim") == true }
+        }.getOrDefault(false)
+        if (hasMarker) return
+
+        val backup = File(binDir, "pkg.termux")
+        if (pkgFile.exists() && !backup.exists()) {
+            pkgFile.renameTo(backup)
+        }
+        pkgFile.writeText(PKG_SHIM, Charsets.UTF_8)
+        pkgFile.setExecutable(true, false)
     }
 
     /**
@@ -187,5 +219,62 @@ class BootstrapManager(private val context: Context) {
     companion object {
         const val DEFAULT_BOOTSTRAP_URL =
             "https://github.com/eamonpluto/kwuo/releases/latest/download/bootstrap-aarch64.zip"
+
+        private val PKG_SHIM = """
+            #!/data/data/dev.kwuo.app/files/usr/bin/sh
+            # kwuo-pkg-shim: delegate pkg commands to apt using Kwuo's configured repo.
+            set -e
+            cmd="${'$'}1"
+            if [ -z "${'$'}cmd" ]; then
+                echo "Usage: pkg <command> [args...]"
+                echo "Commands: update, upgrade, install, uninstall, reinstall, search, show, files, list-installed, list-all, clean, autoclean, autoremove"
+                exit 1
+            fi
+            shift
+            case "${'$'}cmd" in
+                up|upd|update)
+                    exec apt update "${'$'}@"
+                    ;;
+                upg|upgrade)
+                    exec apt full-upgrade "${'$'}@"
+                    ;;
+                i|in|ins|install)
+                    exec apt install "${'$'}@"
+                    ;;
+                un|uni|uninstall|rm|remove)
+                    exec apt remove "${'$'}@"
+                    ;;
+                re|rei|reinstall)
+                    exec apt install --reinstall "${'$'}@"
+                    ;;
+                se|sea|search)
+                    exec apt search "${'$'}@"
+                    ;;
+                sh|sho|show)
+                    exec apt show "${'$'}@"
+                    ;;
+                fi|fil|files)
+                    exec dpkg -L "${'$'}@"
+                    ;;
+                list-i|list-installed)
+                    exec apt list --installed "${'$'}@"
+                    ;;
+                list-a|list-all)
+                    exec apt list "${'$'}@"
+                    ;;
+                cl|cle|clean)
+                    exec apt clean "${'$'}@"
+                    ;;
+                autoc|autoclean)
+                    exec apt autoclean "${'$'}@"
+                    ;;
+                autor|autoremove)
+                    exec apt autoremove "${'$'}@"
+                    ;;
+                *)
+                    exec apt "${'$'}cmd" "${'$'}@"
+                    ;;
+            esac
+        """.trimIndent() + "\n"
     }
 }
