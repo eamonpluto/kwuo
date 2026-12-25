@@ -43,6 +43,11 @@ jobs:
             echo "::warning::KWUO_KEYSTORE_BASE64 secret is not set; building unsigned release APK."
           fi
 
+      - name: Install Android NDK
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" >/dev/null
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
       - name: Build release APK
         env:
           KWUO_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
@@ -50,6 +55,11 @@ jobs:
           KWUO_KEY_ALIAS: ${{ secrets.KWUO_KEY_ALIAS }}
           KWUO_KEY_PASS: ${{ secrets.KWUO_KEY_PASS }}
         run: gradle :app:assembleRelease --no-daemon
+
+      - name: Verify libtermux.so is bundled in APK
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          unzip -l "$APK" | grep 'lib/arm64-v8a/libtermux.so'
 
       - name: Remove temporary keystore
         if: always() && steps.keystore.outputs.configured == 'true'

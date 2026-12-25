@@ -14,7 +14,7 @@ android {
         if (hasNdk) {
             externalNativeBuild {
                 ndkBuild {
-                    cFlags "-std=c11", "-Wall", "-Wextra", "-Werror", "-Os", "-fno-stack-protector", "-Wl,--gc-sections"
+                    cFlags "-std=c11", "-Wall", "-Wextra", "-Werror", "-Os", "-fno-stack-protector"
                 }
             }
             ndk {

@@ -24,6 +24,8 @@ class BootstrapManager(private val context: Context) {
     fun applyEnvironment(env: MutableMap<String, String>) {
         if (!isInstalled()) return
         tmpDir.mkdirs()
+        File(prefixDir, "etc/apt/apt.conf.d").mkdirs()
+        File(prefixDir, "etc/apt/preferences.d").mkdirs()
         env["PREFIX"] = prefixDir.absolutePath
         env["HOME"] = context.filesDir.absolutePath
         env["TMPDIR"] = tmpDir.absolutePath
@@ -114,6 +116,8 @@ class BootstrapManager(private val context: Context) {
             Os.symlink(target, linkFile.absolutePath)
         }
         tmpDir.mkdirs()
+        File(prefixDir, "etc/apt/apt.conf.d").mkdirs()
+        File(prefixDir, "etc/apt/preferences.d").mkdirs()
         onProgress("Bootstrap ready.")
     }
 

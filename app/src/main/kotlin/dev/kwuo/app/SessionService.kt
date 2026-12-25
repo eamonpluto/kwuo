@@ -53,6 +53,8 @@ class SessionService : Service() {
     private var activeProcess: Process? = null
     private var activePty: TermuxPtyProcess? = null
     private var activeStdin: OutputStream? = null
+    @Volatile
+    private var ptyNativeAvailable: Boolean? = null
 
     private var sessionCounter = 1
     private val tabMap = LinkedHashMap<String, SessionTab>()
@@ -252,36 +254,42 @@ class SessionService : Service() {
                     val shell = bootstrapManager.preferredShell()
                     val env = System.getenv().toMutableMap()
                     bootstrapManager.applyEnvironment(env)
-                    val pty = TermuxPtyProcess(
-                        cmd = shell,
-                        cwd = currentCwd,
-                        args = arrayOf(shell, "-c", cmd),
-                        env = env,
-                        scope = scope,
-                    )
-                    activePty = pty
-                    val collector = launch {
-                        pty.output.collect { bytes ->
-                            val chunk = String(bytes, Charsets.UTF_8)
-                            if (chunk.contains("\u001b[?1049h")) {
-                                _altScreenActive.value = true
-                            } else if (chunk.contains("\u001b[?1049l")) {
-                                _altScreenActive.value = false
-                            }
-                            _isEchoEnabled.value = pty.isEchoEnabled()
-                            outputBuilder.append(chunk)
-                            val snapshot = outputBuilder.toString()
-                            withContext(Dispatchers.Main.immediate) {
-                                _blocks.value = _blocks.value.map {
-                                    if (it.id == id) it.copy(output = snapshot) else it
+                    if (ptyNativeAvailable != false) {
+                        val pty = TermuxPtyProcess(
+                            cmd = shell,
+                            cwd = currentCwd,
+                            args = arrayOf(shell, "-c", cmd),
+                            env = env,
+                            scope = scope,
+                        )
+                        ptyNativeAvailable = true
+                        activePty = pty
+                        val collector = launch {
+                            pty.output.collect { bytes ->
+                                val chunk = String(bytes, Charsets.UTF_8)
+                                if (chunk.contains("\u001b[?1049h")) {
+                                    _altScreenActive.value = true
+                                } else if (chunk.contains("\u001b[?1049l")) {
+                                    _altScreenActive.value = false
+                                }
+                                _isEchoEnabled.value = pty.isEchoEnabled()
+                                outputBuilder.append(chunk)
+                                val snapshot = outputBuilder.toString()
+                                withContext(Dispatchers.Main.immediate) {
+                                    _blocks.value = _blocks.value.map {
+                                        if (it.id == id) it.copy(output = snapshot) else it
+                                    }
                                 }
                             }
                         }
+                        val code = pty.exit.await()
+                        collector.cancel()
+                        code
+                    } else {
+                        throw UnsatisfiedLinkError("libtermux.so unavailable")
                     }
-                    val code = pty.exit.await()
-                    collector.cancel()
-                    code
-                } catch (_: UnsatisfiedLinkError) {
+                } catch (_: LinkageError) {
+                    ptyNativeAvailable = false
                     try {
                         val pb = ProcessBuilder(bootstrapManager.preferredShell(), "-c", cmd)
                             .directory(File(currentCwd))

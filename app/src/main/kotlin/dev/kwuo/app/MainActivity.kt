@@ -225,6 +225,7 @@ fun KwuoScreen(
     var bootstrapBusy by remember { mutableStateOf(false) }
     var bootstrapStatus by remember { mutableStateOf<String?>(null) }
     var dismissBootstrapCard by remember { mutableStateOf(false) }
+    var showRestartPrompt by remember { mutableStateOf(false) }
 
     LaunchedEffect(isEchoEnabled, runningCommand) {
         if (runningCommand != null && !isEchoEnabled) {
@@ -258,6 +259,7 @@ fun KwuoScreen(
             result.onSuccess {
                 bootstrapInstalled = bootstrapManager.isInstalled()
                 bootstrapStatus = "Installed."
+                showRestartPrompt = true
                 Toast.makeText(context, "Bootstrap installed", Toast.LENGTH_SHORT).show()
             }.onFailure { e ->
                 bootstrapStatus = e.message ?: "Install failed"
@@ -471,6 +473,7 @@ fun KwuoScreen(
                                         res.onSuccess {
                                             bootstrapInstalled = bootstrapManager.isInstalled()
                                             bootstrapStatus = "Installed."
+                                            showRestartPrompt = true
                                             Toast.makeText(context, "Bootstrap ready", Toast.LENGTH_SHORT).show()
                                         }.onFailure { e ->
                                             bootstrapStatus = e.message ?: "Download failed"
@@ -763,6 +766,41 @@ fun KwuoScreen(
                 )
             }
         }
+    }
+
+    // Prompt to restart after bootstrap extraction so the new userland environment is active
+    if (showRestartPrompt) {
+        AlertDialog(
+            onDismissRequest = { showRestartPrompt = false },
+            containerColor = palette.surface,
+            title = { Text("Userland ready", color = palette.textPrimary, fontSize = 17.sp) },
+            text = {
+                Text(
+                    "Restart Kwuo to activate the newly extracted bash, apt, and pkg environment?",
+                    color = palette.textMuted,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRestartPrompt = false
+                        val restart = Intent(context, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                        }
+                        context.startActivity(restart)
+                        Runtime.getRuntime().exit(0)
+                    }
+                ) {
+                    Text("Restart now", color = palette.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestartPrompt = false }) {
+                    Text("Later", color = palette.textMuted)
+                }
+            },
+        )
     }
 
     // Destructive command dialog
