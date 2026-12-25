@@ -38,4 +38,7 @@ public final class JNI {
     /** Close a file descriptor through the close(2) system call. */
     public static native void close(int fileDescriptor);
 
+    /** Check whether terminal ECHO is enabled on the PTY file descriptor. */
+    public static native boolean isPtyEchoEnabled(int fd);
+
 }

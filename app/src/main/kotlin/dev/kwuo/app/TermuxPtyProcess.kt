@@ -106,8 +106,14 @@ class TermuxPtyProcess(
     }
 
     override fun isEchoEnabled(): Boolean {
-        // Default true until native termios ECHO query is exposed.
-        return true
+        if (closed) return true
+        return try {
+            JNI.isPtyEchoEnabled(fd)
+        } catch (_: UnsatisfiedLinkError) {
+            true
+        } catch (_: Throwable) {
+            true
+        }
     }
 
     fun closeQuietly() {

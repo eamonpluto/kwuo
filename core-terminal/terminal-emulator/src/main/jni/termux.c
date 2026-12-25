@@ -216,3 +216,12 @@ JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_close(JNIEnv* TERMUX_UNUSED(
 {
     close(fileDescriptor);
 }
+
+JNIEXPORT jboolean JNICALL Java_com_termux_terminal_JNI_isPtyEchoEnabled(JNIEnv* TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint fd)
+{
+    struct termios tios;
+    if (tcgetattr(fd, &tios) != 0) {
+        return JNI_TRUE;
+    }
+    return (tios.c_lflag & ECHO) != 0 ? JNI_TRUE : JNI_FALSE;
+}

@@ -116,4 +116,72 @@ class BootstrapManager(private val context: Context) {
         tmpDir.mkdirs()
         onProgress("Bootstrap ready.")
     }
+
+    /**
+     * Downloads bootstrap-aarch64.zip from a URL (default: GitHub Release) and installs it.
+     */
+    fun downloadAndInstallFromUrl(
+        url: String = DEFAULT_BOOTSTRAP_URL,
+        onProgress: (String) -> Unit = {},
+    ): Result<Unit> = runCatching {
+        val tempZip = File(context.cacheDir, "bootstrap-download.zip")
+        try {
+            onProgress("Connecting to release...")
+            var currentUrl = url
+            var conn: java.net.HttpURLConnection? = null
+            var redirects = 0
+            while (redirects < 5) {
+                conn = (java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                }
+                val code = conn.responseCode
+                if (code in 301..308) {
+                    currentUrl = conn.getHeaderField("Location") ?: error("Redirect missing Location")
+                    conn.disconnect()
+                    redirects++
+                } else {
+                    if (code !in 200..299) {
+                        error("HTTP $code downloading bootstrap")
+                    }
+                    break
+                }
+            }
+            val activeConn = conn ?: error("Failed to open connection")
+            val total = activeConn.contentLengthLong
+            activeConn.inputStream.buffered().use { input ->
+                FileOutputStream(tempZip).use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    var downloaded = 0L
+                    var lastReport = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        downloaded += n
+                        if (downloaded - lastReport >= 512 * 1024) {
+                            lastReport = downloaded
+                            val mb = downloaded / (1024 * 1024)
+                            if (total > 0) {
+                                val pct = (downloaded * 100 / total).toInt()
+                                onProgress("Downloading... ${mb}MB ($pct%)")
+                            } else {
+                                onProgress("Downloading... ${mb}MB")
+                            }
+                        }
+                    }
+                }
+            }
+            activeConn.disconnect()
+            installFromZip(tempZip, onProgress).getOrThrow()
+        } finally {
+            if (tempZip.exists()) tempZip.delete()
+        }
+    }
+
+    companion object {
+        const val DEFAULT_BOOTSTRAP_URL =
+            "https://github.com/eamonpluto/kwuo/releases/latest/download/bootstrap-aarch64.zip"
+    }
 }

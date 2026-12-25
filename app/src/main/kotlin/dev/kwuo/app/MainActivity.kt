@@ -11,7 +11,12 @@ import android.os.Bundle
 import android.os.IBinder
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -91,38 +96,68 @@ class MainActivity : ComponentActivity() {
                 val blocksFlow = remember(svc) { svc?.blocks ?: MutableStateFlow(emptyList()) }
                 val runningFlow = remember(svc) { svc?.runningCommand ?: MutableStateFlow(null) }
                 val wakeFlow = remember(svc) { svc?.wakeLockHeld ?: MutableStateFlow(false) }
+                val sessionsFlow = remember(svc) { svc?.sessions ?: MutableStateFlow(emptyList()) }
+                val activeIdFlow = remember(svc) { svc?.activeSessionId ?: MutableStateFlow("s-1") }
+                val echoFlow = remember(svc) { svc?.isEchoEnabled ?: MutableStateFlow(true) }
+                val altScreenFlow = remember(svc) { svc?.altScreenActive ?: MutableStateFlow(false) }
 
                 val cwd by cwdFlow.collectAsState()
                 val blocks by blocksFlow.collectAsState()
                 val runningCommand by runningFlow.collectAsState()
                 val wakeLockHeld by wakeFlow.collectAsState()
+                val sessions by sessionsFlow.collectAsState()
+                val activeSessionId by activeIdFlow.collectAsState()
+                val isEchoEnabled by echoFlow.collectAsState()
+                val altScreenActive by altScreenFlow.collectAsState()
 
-                KwuoScreen(
-                    palette = palette,
-                    cwd = cwd.ifBlank { fallbackCwd },
-                    blocks = blocks,
-                    runningCommand = runningCommand,
-                    wakeLockHeld = wakeLockHeld,
-                    smartMatchEnabled = smartMatch,
-                    onThemeChange = {
-                        themeId = it
-                        prefs.setTheme(it)
-                    },
-                    onSmartMatchChange = {
-                        smartMatch = it
-                        prefs.setSmartMatchEnabled(it)
-                    },
-                    onRunCommand = { svc?.executeCommand(it) },
-                    onSendStdin = { text, echoOff -> svc?.sendStdin(text, echoOff) },
-                    onSendEof = { svc?.sendEof() },
-                    onStopRunning = { svc?.stopRunning() },
-                    onTogglePin = { svc?.togglePin(it) },
-                    onToggleCollapse = { svc?.toggleCollapse(it) },
-                    onToggleWakeLock = { svc?.toggleWakeLock() },
-                    onClearHistory = { svc?.clearHistory() },
-                    onListBin = { svc?.listBin() ?: emptyList() },
-                    onRestoreBin = { svc?.restoreFromBin(it) ?: false },
-                )
+                val bootstrapMgr = remember(svc) { svc?.bootstrapManager ?: BootstrapManager(this) }
+
+                if (altScreenActive) {
+                    FullScreenTerminal(
+                        palette = palette,
+                        cwd = cwd.ifBlank { fallbackCwd },
+                        bootstrapManager = bootstrapMgr,
+                        onExit = { summary ->
+                            svc?.setAltScreen(false)
+                            svc?.appendSummaryBlock(summary)
+                        },
+                    )
+                } else {
+                    KwuoScreen(
+                        palette = palette,
+                        cwd = cwd.ifBlank { fallbackCwd },
+                        blocks = blocks,
+                        sessions = sessions,
+                        activeSessionId = activeSessionId,
+                        runningCommand = runningCommand,
+                        wakeLockHeld = wakeLockHeld,
+                        isEchoEnabled = isEchoEnabled,
+                        smartMatchEnabled = smartMatch,
+                        bootstrapManager = bootstrapMgr,
+                        onThemeChange = {
+                            themeId = it
+                            prefs.setTheme(it)
+                        },
+                        onSmartMatchChange = {
+                            smartMatch = it
+                            prefs.setSmartMatchEnabled(it)
+                        },
+                        onNewSession = { svc?.newSession() },
+                        onSwitchSession = { svc?.switchSession(it) },
+                        onCloseSession = { svc?.closeSession(it) },
+                        onOpenFullTerminal = { svc?.setAltScreen(true) },
+                        onRunCommand = { svc?.executeCommand(it) },
+                        onSendStdin = { text, echoOff -> svc?.sendStdin(text, echoOff) },
+                        onSendEof = { svc?.sendEof() },
+                        onStopRunning = { svc?.stopRunning() },
+                        onTogglePin = { svc?.togglePin(it) },
+                        onToggleCollapse = { svc?.toggleCollapse(it) },
+                        onToggleWakeLock = { svc?.toggleWakeLock() },
+                        onClearHistory = { svc?.clearHistory() },
+                        onListBin = { svc?.listBin() ?: emptyList() },
+                        onRestoreBin = { svc?.restoreFromBin(it) ?: false },
+                    )
+                }
             }
         }
     }
@@ -148,11 +183,19 @@ fun KwuoScreen(
     palette: KwuoPalette,
     cwd: String,
     blocks: List<CommandBlock>,
+    sessions: List<SessionTab>,
+    activeSessionId: String,
     runningCommand: String?,
     wakeLockHeld: Boolean,
+    isEchoEnabled: Boolean,
     smartMatchEnabled: Boolean,
+    bootstrapManager: BootstrapManager,
     onThemeChange: (KwuoThemeId) -> Unit,
     onSmartMatchChange: (Boolean) -> Unit,
+    onNewSession: () -> Unit,
+    onSwitchSession: (String) -> Unit,
+    onCloseSession: (String) -> Unit,
+    onOpenFullTerminal: () -> Unit,
     onRunCommand: (String) -> Unit,
     onSendStdin: (String, Boolean) -> Unit,
     onSendEof: () -> Unit,
@@ -165,6 +208,7 @@ fun KwuoScreen(
     onRestoreBin: (File) -> Boolean,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
     var mode by remember { mutableStateOf(ComposerMode.ASK) }
@@ -176,6 +220,50 @@ fun KwuoScreen(
     var showBin by remember { mutableStateOf(false) }
     var binItems by remember { mutableStateOf<List<File>>(emptyList()) }
     var pendingRisk by remember { mutableStateOf<Pair<String, RiskAssessment>?>(null) }
+
+    var bootstrapInstalled by remember { mutableStateOf(bootstrapManager.isInstalled()) }
+    var bootstrapBusy by remember { mutableStateOf(false) }
+    var bootstrapStatus by remember { mutableStateOf<String?>(null) }
+    var dismissBootstrapCard by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isEchoEnabled, runningCommand) {
+        if (runningCommand != null && !isEchoEnabled) {
+            echoOff = true
+        }
+    }
+
+    val zipPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        bootstrapBusy = true
+        bootstrapStatus = "Copying zip..."
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val temp = File(context.cacheDir, "bootstrap-picked.zip")
+                try {
+                    context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                        temp.outputStream().use { outStream -> inputStream.copyTo(outStream) }
+                    } ?: error("Could not open selected zip")
+                    bootstrapManager.installFromZip(temp) { msg ->
+                        bootstrapStatus = msg
+                    }
+                } catch (e: Throwable) {
+                    Result.failure(e)
+                } finally {
+                    if (temp.exists()) temp.delete()
+                }
+            }
+            bootstrapBusy = false
+            result.onSuccess {
+                bootstrapInstalled = bootstrapManager.isInstalled()
+                bootstrapStatus = "Installed."
+                Toast.makeText(context, "Bootstrap installed", Toast.LENGTH_SHORT).show()
+            }.onFailure { e ->
+                bootstrapStatus = e.message ?: "Install failed"
+            }
+        }
+    }
 
     val visibleBlocks = remember(blocks, searchQuery) {
         if (searchQuery.isBlank()) blocks
@@ -268,17 +356,143 @@ fun KwuoScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            HeaderIconAction("Term", palette) { onOpenFullTerminal() }
+            Spacer(Modifier.width(6.dp))
             HeaderIconAction("Search", palette) {
                 showSearch = !showSearch
                 if (!showSearch) searchQuery = ""
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
             HeaderIconAction("Bin", palette) {
                 binItems = onListBin()
                 showBin = true
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
             HeaderIconAction("Settings", palette) { showSettings = true }
+        }
+
+        // Session windows / tabs strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            sessions.forEach { tab ->
+                val isActive = tab.id == activeSessionId
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isActive) palette.surfaceAlt else palette.surface)
+                        .clickable { onSwitchSession(tab.id) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = tab.title,
+                        color = if (isActive) palette.textPrimary else palette.textMuted,
+                        fontSize = 11.sp,
+                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                    if (sessions.size > 1) {
+                        Text(
+                            text = "×",
+                            color = palette.textMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.clickable { onCloseSession(tab.id) },
+                        )
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surface)
+                    .clickable { onNewSession() }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text("+", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // First-run bootstrap install prompt
+        if (!bootstrapInstalled && !dismissBootstrapCard) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.surface)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Install Kwuo userland",
+                        color = palette.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!bootstrapBusy) {
+                        Text(
+                            text = "Dismiss",
+                            color = palette.textMuted,
+                            fontSize = 11.sp,
+                            modifier = Modifier.clickable { dismissBootstrapCard = true },
+                        )
+                    }
+                }
+                Text(
+                    text = bootstrapStatus
+                        ?: "Download bootstrap-aarch64.zip for bash, apt, pkg, git, tmux, openssh, and nodejs-lts — or pick a local zip.",
+                    color = palette.textMuted,
+                    fontSize = 12.sp,
+                )
+                if (!bootstrapBusy) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.userBubble)
+                                .clickable {
+                                    bootstrapBusy = true
+                                    bootstrapStatus = "Starting download..."
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            bootstrapManager.downloadAndInstallFromUrl { msg ->
+                                                bootstrapStatus = msg
+                                            }
+                                        }
+                                        bootstrapBusy = false
+                                        res.onSuccess {
+                                            bootstrapInstalled = bootstrapManager.isInstalled()
+                                            bootstrapStatus = "Installed."
+                                            Toast.makeText(context, "Bootstrap ready", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { e ->
+                                            bootstrapStatus = e.message ?: "Download failed"
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text("Download", color = palette.userBubbleText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.surfaceAlt)
+                                .clickable { zipPicker.launch(arrayOf("application/zip", "*/*")) }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text("Pick zip", color = palette.textPrimary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
         }
 
         // Optional inline thread search

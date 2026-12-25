@@ -29,6 +29,14 @@ import java.io.OutputStream
  * Foreground service owning Kwuo session state, command execution, interactive stdin,
  * wake lock, and atomic persistence (SPEC §4.4, §6.2, §6.3, §7).
  */
+data class SessionTab(
+    val id: String,
+    val title: String,
+    val cwd: String,
+    val blocks: List<CommandBlock>,
+    val runningCommand: String? = null,
+)
+
 class SessionService : Service() {
 
     inner class LocalBinder : Binder() {
@@ -46,6 +54,15 @@ class SessionService : Service() {
     private var activePty: TermuxPtyProcess? = null
     private var activeStdin: OutputStream? = null
 
+    private var sessionCounter = 1
+    private val tabMap = LinkedHashMap<String, SessionTab>()
+
+    private val _sessions = MutableStateFlow<List<SessionTab>>(emptyList())
+    val sessions: StateFlow<List<SessionTab>> = _sessions.asStateFlow()
+
+    private val _activeSessionId = MutableStateFlow("s-1")
+    val activeSessionId: StateFlow<String> = _activeSessionId.asStateFlow()
+
     private val _cwd = MutableStateFlow("")
     val cwd: StateFlow<String> = _cwd.asStateFlow()
 
@@ -58,15 +75,111 @@ class SessionService : Service() {
     private val _wakeLockHeld = MutableStateFlow(false)
     val wakeLockHeld: StateFlow<Boolean> = _wakeLockHeld.asStateFlow()
 
+    private val _isEchoEnabled = MutableStateFlow(true)
+    val isEchoEnabled: StateFlow<Boolean> = _isEchoEnabled.asStateFlow()
+
+    private val _altScreenActive = MutableStateFlow(false)
+    val altScreenActive: StateFlow<Boolean> = _altScreenActive.asStateFlow()
+
     override fun onCreate() {
         super.onCreate()
         store = SessionStore(applicationContext)
         bootstrapManager = BootstrapManager(applicationContext)
         val restored = store.load()
+        val firstTab = SessionTab(
+            id = "s-1",
+            title = "Shell 1",
+            cwd = restored.cwd,
+            blocks = restored.blocks,
+        )
+        tabMap[firstTab.id] = firstTab
+        _sessions.value = tabMap.values.toList()
+        _activeSessionId.value = firstTab.id
         _cwd.value = restored.cwd
         _blocks.value = restored.blocks
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification("Session active"))
+    }
+
+    fun newSession() {
+        saveActiveIntoTab()
+        sessionCounter += 1
+        val id = "s-$sessionCounter"
+        val defaultCwd = _cwd.value.ifBlank { filesDir.absolutePath }
+        val tab = SessionTab(
+            id = id,
+            title = "Shell $sessionCounter",
+            cwd = defaultCwd,
+            blocks = listOf(
+                CommandBlock(
+                    id = "welcome-$id",
+                    command = "kwuo",
+                    cwd = defaultCwd,
+                    output = "New session started in $defaultCwd.",
+                    status = BlockStatus.SUCCEEDED,
+                    exitCode = 0,
+                )
+            ),
+        )
+        tabMap[id] = tab
+        _activeSessionId.value = id
+        _cwd.value = tab.cwd
+        _blocks.value = tab.blocks
+        _runningCommand.value = tab.runningCommand
+        _sessions.value = tabMap.values.toList()
+    }
+
+    fun switchSession(id: String) {
+        if (id == _activeSessionId.value || !tabMap.containsKey(id)) return
+        saveActiveIntoTab()
+        val target = tabMap[id] ?: return
+        _activeSessionId.value = id
+        _cwd.value = target.cwd
+        _blocks.value = target.blocks
+        _runningCommand.value = target.runningCommand
+        _sessions.value = tabMap.values.toList()
+    }
+
+    fun closeSession(id: String) {
+        if (tabMap.size <= 1) return
+        tabMap.remove(id)
+        if (_activeSessionId.value == id) {
+            val next = tabMap.values.first()
+            _activeSessionId.value = next.id
+            _cwd.value = next.cwd
+            _blocks.value = next.blocks
+            _runningCommand.value = next.runningCommand
+        }
+        _sessions.value = tabMap.values.toList()
+    }
+
+    fun setAltScreen(active: Boolean) {
+        _altScreenActive.value = active
+    }
+
+    fun appendSummaryBlock(summary: String) {
+        val id = "sum-${System.currentTimeMillis()}"
+        _blocks.value = _blocks.value + CommandBlock(
+            id = id,
+            command = "full terminal",
+            cwd = _cwd.value.ifBlank { filesDir.absolutePath },
+            output = summary,
+            status = BlockStatus.SUCCEEDED,
+            exitCode = 0,
+        )
+        saveActiveIntoTab()
+        persist()
+    }
+
+    private fun saveActiveIntoTab() {
+        val activeId = _activeSessionId.value
+        val existing = tabMap[activeId] ?: return
+        tabMap[activeId] = existing.copy(
+            cwd = _cwd.value,
+            blocks = _blocks.value,
+            runningCommand = _runningCommand.value,
+        )
+        _sessions.value = tabMap.values.toList()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -150,6 +263,12 @@ class SessionService : Service() {
                     val collector = launch {
                         pty.output.collect { bytes ->
                             val chunk = String(bytes, Charsets.UTF_8)
+                            if (chunk.contains("\u001b[?1049h")) {
+                                _altScreenActive.value = true
+                            } else if (chunk.contains("\u001b[?1049l")) {
+                                _altScreenActive.value = false
+                            }
+                            _isEchoEnabled.value = pty.isEchoEnabled()
                             outputBuilder.append(chunk)
                             val snapshot = outputBuilder.toString()
                             withContext(Dispatchers.Main.immediate) {
