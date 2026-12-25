@@ -1,0 +1,105 @@
+name: Upload bootstrap-aarch64.zip to release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Workflow run ID containing kwuo-debs-full artifact"
+        required: true
+        default: "51643200733"
+        type: string
+      release_tag:
+        description: "Target GitHub Release tag (created as draft if missing)"
+        required: true
+        default: "bootstrap-2026-12-25"
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build-and-upload-bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout kwuo
+        uses: actions/checkout@v4
+
+      - name: Download kwuo-debs-full artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/kwuo-art /tmp/kwuo-debs
+          gh run download "${{ inputs.run_id }}" -n kwuo-debs-full -D /tmp/kwuo-art
+          tar -xzf /tmp/kwuo-art/kwuo-debs-full.tar.gz -C /tmp/kwuo-debs
+          echo "Downloaded $(ls /tmp/kwuo-debs/*.deb | wc -l) .deb file(s)"
+
+      - name: Repack termux-keyring with repo kwuo-repo.gpg
+        run: |
+          WORK=/tmp/repack-keyring
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          dpkg-deb -R /tmp/kwuo-debs/termux-keyring_1.0.0_all.deb "$WORK/pkg"
+          cp -f bootstrap/kwuo-repo.gpg "$WORK/pkg/data/data/dev.kwuo.app/files/usr/share/termux-keyring/kwuo-repo.gpg"
+          chmod 0600 "$WORK/pkg/data/data/dev.kwuo.app/files/usr/share/termux-keyring/kwuo-repo.gpg"
+          dpkg-deb --build --root-owner-group "$WORK/pkg" /tmp/kwuo-debs/termux-keyring_1.0.0_all.deb
+          rm -rf "$WORK"
+
+      - name: Build bootstrap-aarch64.zip
+        run: |
+          set -euo pipefail
+          WORK=/tmp/bootstrap-stage
+          OUT=/tmp/bootstrap-aarch64.zip
+          rm -rf "$WORK" "$OUT"
+          mkdir -p "$WORK/root" "$WORK/out"
+
+          for deb in /tmp/kwuo-debs/*.deb; do
+            base=$(basename "$deb")
+            case "$base" in
+              *-static_*|docbook-*|doxygen_*) continue ;;
+            esac
+            dpkg-deb --fsys-tarfile "$deb" | tar x --no-overwrite-dir -C "$WORK/root"
+          done
+
+          USR="$WORK/root/data/data/dev.kwuo.app/files/usr"
+          test -d "$USR"
+
+          python3 - "$USR" "$WORK/out/SYMLINKS.txt" <<'PY'
+          import os, pathlib, sys
+
+          usr = pathlib.Path(sys.argv[1])
+          symlinks_file = pathlib.Path(sys.argv[2])
+          lines = []
+          for root, dirs, files in os.walk(usr, topdown=False):
+              for name in list(files) + list(dirs):
+                  p = pathlib.Path(root) / name
+                  if p.is_symlink():
+                      target = os.readlink(p)
+                      rel = p.relative_to(usr).as_posix()
+                      lines.append(f"{target}←{rel}\n")
+                      p.unlink()
+          symlinks_file.write_text("".join(sorted(lines)), encoding="utf-8")
+          print(f"Recorded {len(lines)} symlink(s) in SYMLINKS.txt")
+          PY
+
+          cp -rf "$USR"/* "$WORK/out/"
+          (
+            cd "$WORK/out"
+            zip -r -9 "$OUT" . > /dev/null
+          )
+          ls -lh "$OUT"
+          rm -rf "$WORK"
+
+      - name: Upload bootstrap-aarch64.zip to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" /tmp/bootstrap-aarch64.zip --clobber
+          else
+            gh release create "$TAG" /tmp/bootstrap-aarch64.zip \
+              --draft \
+              --title "Kwuo Bootstrap aarch64" \
+              --notes "Built from run ${{ inputs.run_id }}."
+          fi
