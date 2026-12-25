@@ -43,6 +43,7 @@ class SessionService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     private var activeProcess: Process? = null
+    private var activePty: TermuxPtyProcess? = null
     private var activeStdin: OutputStream? = null
 
     private val _cwd = MutableStateFlow("")
@@ -135,32 +136,66 @@ class SessionService : Service() {
             val outputBuilder = StringBuilder()
             val exitCode = withContext(Dispatchers.IO) {
                 try {
-                    val pb = ProcessBuilder(bootstrapManager.preferredShell(), "-c", cmd)
-                        .directory(File(currentCwd))
-                        .redirectErrorStream(true)
-                    bootstrapManager.applyEnvironment(pb.environment())
-                    val proc = pb.start()
-                    activeProcess = proc
-                    activeStdin = proc.outputStream
-                    val buf = CharArray(2048)
-                    val reader = proc.inputStream.bufferedReader()
-                    while (true) {
-                        val n = reader.read(buf)
-                        if (n <= 0) break
-                        val chunk = String(buf, 0, n)
-                        outputBuilder.append(chunk)
-                        val snapshot = outputBuilder.toString()
-                        withContext(Dispatchers.Main.immediate) {
-                            _blocks.value = _blocks.value.map {
-                                if (it.id == id) it.copy(output = snapshot) else it
+                    val shell = bootstrapManager.preferredShell()
+                    val env = System.getenv().toMutableMap()
+                    bootstrapManager.applyEnvironment(env)
+                    val pty = TermuxPtyProcess(
+                        cmd = shell,
+                        cwd = currentCwd,
+                        args = arrayOf(shell, "-c", cmd),
+                        env = env,
+                        scope = scope,
+                    )
+                    activePty = pty
+                    val collector = launch {
+                        pty.output.collect { bytes ->
+                            val chunk = String(bytes, Charsets.UTF_8)
+                            outputBuilder.append(chunk)
+                            val snapshot = outputBuilder.toString()
+                            withContext(Dispatchers.Main.immediate) {
+                                _blocks.value = _blocks.value.map {
+                                    if (it.id == id) it.copy(output = snapshot) else it
+                                }
                             }
                         }
                     }
-                    proc.waitFor()
+                    val code = pty.exit.await()
+                    collector.cancel()
+                    code
+                } catch (_: UnsatisfiedLinkError) {
+                    try {
+                        val pb = ProcessBuilder(bootstrapManager.preferredShell(), "-c", cmd)
+                            .directory(File(currentCwd))
+                            .redirectErrorStream(true)
+                        bootstrapManager.applyEnvironment(pb.environment())
+                        val proc = pb.start()
+                        activeProcess = proc
+                        activeStdin = proc.outputStream
+                        val buf = CharArray(2048)
+                        val reader = proc.inputStream.bufferedReader()
+                        while (true) {
+                            val n = reader.read(buf)
+                            if (n <= 0) break
+                            val chunk = String(buf, 0, n)
+                            outputBuilder.append(chunk)
+                            val snapshot = outputBuilder.toString()
+                            withContext(Dispatchers.Main.immediate) {
+                                _blocks.value = _blocks.value.map {
+                                    if (it.id == id) it.copy(output = snapshot) else it
+                                }
+                            }
+                        }
+                        proc.waitFor()
+                    } catch (e: Throwable) {
+                        outputBuilder.append(e.message ?: "Failed to execute command")
+                        127
+                    }
                 } catch (e: Throwable) {
                     outputBuilder.append(e.message ?: "Failed to execute command")
                     127
                 } finally {
+                    activePty?.closeQuietly()
+                    activePty = null
                     activeProcess = null
                     activeStdin = null
                 }
@@ -193,11 +228,18 @@ class SessionService : Service() {
      * Hidden (echo-off) input is never stored or logged.
      */
     fun sendStdin(text: String, echoOff: Boolean = false) {
-        val stream = activeStdin ?: return
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                stream.write((text + "\n").toByteArray(Charsets.UTF_8))
-                stream.flush()
+        val pty = activePty
+        if (pty != null) {
+            scope.launch {
+                pty.write((text + "\n").toByteArray(Charsets.UTF_8))
+            }
+        } else {
+            val stream = activeStdin ?: return
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    stream.write((text + "\n").toByteArray(Charsets.UTF_8))
+                    stream.flush()
+                }
             }
         }
         // Intentionally never persist or append echoOff input.
@@ -212,6 +254,11 @@ class SessionService : Service() {
     }
 
     fun sendEof() {
+        val pty = activePty
+        if (pty != null) {
+            scope.launch { pty.write(byteArrayOf(4)) } // Ctrl-D
+            return
+        }
         val stream = activeStdin ?: return
         scope.launch(Dispatchers.IO) {
             runCatching { stream.close() }
@@ -219,6 +266,11 @@ class SessionService : Service() {
     }
 
     fun stopRunning() {
+        activePty?.let { pty ->
+            pty.signal(2) // SIGINT to foreground process group
+            pty.closeQuietly()
+        }
+        activePty = null
         activeProcess?.destroy()
         activeProcess = null
         activeStdin = null
