@@ -3,7 +3,6 @@ package dev.kwuo.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.Color
 import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -37,41 +36,34 @@ import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 
 /**
- * Full-screen TerminalView mode backed by Apache-2.0 Termux TerminalView/TerminalSession.
+ * Full-screen TerminalView mode sharing the active tab's single persistent [TerminalSession].
  *
- * Key fixes over v1:
- * - Wires onTextChanged() -> terminalView.onScreenUpdated() so output renders immediately.
- * - Wires clipboard copy/paste, bell haptics, live title updates, and pinch-to-zoom.
- * - Applies KwuoPalette colors (bg/fg/cursor/ANSI 16-color scheme) to TerminalView.
- * - Provides a touch extra-keys bar with latching Ctrl, Alt, and Shift modifiers.
- * - Scales font size in sp (persisted in KwuoPrefs) instead of hardcoded px.
+ * Switching between Chat and Full Terminal is a pure UI view swap:
+ * - Never spawns a second shell.
+ * - Never calls finishIfRunning() on dispose.
+ * - Restores the service's headless TerminalSessionClient when returning to Chat.
  */
 @Composable
 fun FullScreenTerminal(
     palette: KwuoPalette,
-    cwd: String,
-    bootstrapManager: BootstrapManager,
+    session: TerminalSession?,
+    sessionTitle: String = "Full Terminal",
+    onDetach: () -> Unit,
     onExit: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val prefs = remember { KwuoPrefs(context) }
-    val shell = remember { bootstrapManager.preferredShell() }
-    val envArray = remember {
-        val env = System.getenv().toMutableMap()
-        bootstrapManager.applyEnvironment(env)
-        env.entries.map { "${it.key}=${it.value}" }.toTypedArray()
-    }
 
-    var title by remember { mutableStateOf("Full Terminal") }
+    var title by remember(sessionTitle) { mutableStateOf(sessionTitle.ifBlank { "Full Terminal" }) }
     var fontSizeSp by remember { mutableFloatStateOf(prefs.getTerminalFontSizeSp()) }
     var ctrlLatched by remember { mutableStateOf(false) }
     var altLatched by remember { mutableStateOf(false) }
     var shiftLatched by remember { mutableStateOf(false) }
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
 
-    val colorScheme = remember(palette) { buildTerminalColorScheme(palette) }
+    val colorScheme = remember(palette) { AnsiCompose.buildTerminalColorScheme(palette) }
 
-    val sessionClient = remember {
+    val viewSessionClient = remember(session, context) {
         object : TerminalSessionClient {
             override fun onTextChanged(changedSession: TerminalSession) {
                 terminalViewRef?.post { terminalViewRef?.onScreenUpdated() }
@@ -86,26 +78,26 @@ fun FullScreenTerminal(
                 onExit("Session exited (code ${finishedSession.exitStatus}).")
             }
 
-            override fun onCopyTextToClipboard(session: TerminalSession, text: String?) {
+            override fun onCopyTextToClipboard(s: TerminalSession, text: String?) {
                 if (text.isNullOrEmpty()) return
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("Kwuo terminal", text))
                 Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
             }
 
-            override fun onPasteTextFromClipboard(session: TerminalSession?) {
+            override fun onPasteTextFromClipboard(s: TerminalSession?) {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 val pasteText = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
                 if (!pasteText.isNullOrEmpty()) {
-                    session?.write(pasteText)
+                    s?.write(pasteText)
                 }
             }
 
-            override fun onBell(session: TerminalSession) {
+            override fun onBell(s: TerminalSession) {
                 terminalViewRef?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             }
 
-            override fun onColorsChanged(session: TerminalSession) {
+            override fun onColorsChanged(s: TerminalSession) {
                 terminalViewRef?.post { terminalViewRef?.onScreenUpdated() }
             }
 
@@ -113,7 +105,7 @@ fun FullScreenTerminal(
                 terminalViewRef?.post { terminalViewRef?.setTerminalCursorBlinkerState(state, true) }
             }
 
-            override fun setTerminalShellPid(session: TerminalSession, pid: Int) {}
+            override fun setTerminalShellPid(s: TerminalSession, pid: Int) {}
             override fun getTerminalCursorStyle(): Int = 0
             override fun logError(tag: String?, message: String?) {}
             override fun logWarn(tag: String?, message: String?) {}
@@ -127,27 +119,12 @@ fun FullScreenTerminal(
         }
     }
 
-    val hasNativePty = remember {
-        try {
-            System.loadLibrary("termux")
-            true
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    val session = remember(hasNativePty) {
-        if (!hasNativePty) null
-        else try {
-            TerminalSession(shell, cwd, arrayOf(shell, "-l"), envArray, 4000, sessionClient)
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    DisposableEffect(Unit) {
+    // Bind the UI client while FullScreenTerminal is visible; restore headless client on dispose.
+    // Intentionally never kills or restarts the underlying TerminalSession.
+    DisposableEffect(session, viewSessionClient) {
+        session?.updateTerminalSessionClient(viewSessionClient)
         onDispose {
-            runCatching { session?.finishIfRunning() }
+            onDetach()
         }
     }
 
@@ -210,7 +187,7 @@ fun FullScreenTerminal(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .background(palette.surfaceAlt)
-                    .clickable { onExit("Returned from full terminal.") }
+                    .clickable { onExit("Returned to chat (session still running).") }
                     .padding(horizontal = 12.dp, vertical = 6.dp)
                     .semantics { contentDescription = "Return to chat view" },
             ) {
@@ -263,10 +240,7 @@ fun FullScreenTerminal(
                             override fun isTerminalViewSelected(): Boolean = true
                             override fun copyModeChanged(copyMode: Boolean) {}
 
-                            override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: TerminalSession?): Boolean {
-                                if (keyCode == KeyEvent.KEYCODE_ENTER && e?.hasNoModifiers() == true) {
-                                    return false
-                                }
+                            override fun onKeyDown(keyCode: Int, e: KeyEvent?, s: TerminalSession?): Boolean {
                                 return false
                             }
 
@@ -278,7 +252,7 @@ fun FullScreenTerminal(
                             override fun readShiftKey(): Boolean = shiftLatched.also { if (it) shiftLatched = false }
                             override fun readFnKey(): Boolean = false
 
-                            override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession?): Boolean {
+                            override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, s: TerminalSession?): Boolean {
                                 return false
                             }
 
@@ -305,6 +279,7 @@ fun FullScreenTerminal(
                 update = { view ->
                     view.setBackgroundColor(palette.background.toArgb())
                     view.setTextSize(spToPx(fontSizeSp))
+                    view.attachSession(session)
                     applyThemeColors(session, colorScheme)
                     view.onScreenUpdated()
                 },
@@ -352,10 +327,7 @@ private fun ExtraKeyChip(
     tintDanger: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val bg = when {
-        active -> palette.userBubble
-        else -> palette.surfaceAlt
-    }
+    val bg = if (active) palette.userBubble else palette.surfaceAlt
     val fg = when {
         active -> palette.userBubbleText
         tintDanger -> palette.danger
@@ -382,61 +354,5 @@ private fun ExtraKeyChip(
 
 private fun applyThemeColors(session: TerminalSession?, scheme: TerminalColors) {
     val emulator = session?.emulator ?: return
-    System.arraycopy(scheme.mCurrentColors, 0, emulator.mColors.mCurrentColors, 0, TerminalColors.NUM_INDEXED_COLORS)
-}
-
-private fun buildTerminalColorScheme(palette: KwuoPalette): TerminalColors {
-    val colors = TerminalColors()
-    val fg = palette.textPrimary.toArgb()
-    val bg = palette.background.toArgb()
-    val cursor = palette.accent.toArgb()
-
-    colors.mCurrentColors[TextStyle.COLOR_INDEX_FOREGROUND] = fg
-    colors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND] = bg
-    colors.mCurrentColors[TextStyle.COLOR_INDEX_CURSOR] = cursor
-
-    // 16 ANSI colors tuned for legibility on dark and light themes.
-    val ansi = if (palette.isLight) {
-        intArrayOf(
-            Color.parseColor("#24292F"), // black
-            Color.parseColor("#CF222E"), // red
-            Color.parseColor("#116329"), // green
-            Color.parseColor("#4D2D00"), // yellow
-            Color.parseColor("#0969DA"), // blue
-            Color.parseColor("#8250DF"), // magenta
-            Color.parseColor("#1B7C83"), // cyan
-            Color.parseColor("#6E7781"), // white
-            Color.parseColor("#57606A"), // bright black
-            Color.parseColor("#A40E26"), // bright red
-            Color.parseColor("#1A7F37"), // bright green
-            Color.parseColor("#633C01"), // bright yellow
-            Color.parseColor("#218BFF"), // bright blue
-            Color.parseColor("#A475F9"), // bright magenta
-            Color.parseColor("#3192AA"), // bright cyan
-            Color.parseColor("#8C959F"), // bright white
-        )
-    } else {
-        intArrayOf(
-            Color.parseColor("#484F58"), // black
-            Color.parseColor("#FF7B72"), // red
-            Color.parseColor("#3FB950"), // green
-            Color.parseColor("#D29922"), // yellow
-            Color.parseColor("#58A6FF"), // blue
-            Color.parseColor("#BC8CFF"), // magenta
-            Color.parseColor("#39C5CF"), // cyan
-            Color.parseColor("#B1BAC4"), // white
-            Color.parseColor("#6E7681"), // bright black
-            Color.parseColor("#FFA198"), // bright red
-            Color.parseColor("#56D364"), // bright green
-            Color.parseColor("#E3B341"), // bright yellow
-            Color.parseColor("#79C0FF"), // bright blue
-            Color.parseColor("#D2A8FF"), // bright magenta
-            Color.parseColor("#56D4DD"), // bright cyan
-            Color.parseColor("#F0F6FC"), // bright white
-        )
-    }
-    for (i in ansi.indices) {
-        colors.mCurrentColors[i] = ansi[i]
-    }
-    return colors
+    System.arraycopy(scheme.mCurrentColors, 0, emulator.mColors.mCurrentColors, 0, TextStyle.NUM_INDEXED_COLORS)
 }

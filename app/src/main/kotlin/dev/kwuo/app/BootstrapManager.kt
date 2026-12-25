@@ -21,6 +21,17 @@ class BootstrapManager(private val context: Context) {
 
     fun preferredShell(): String = if (isInstalled()) bashBinary.absolutePath else "/system/bin/sh"
 
+    fun ensureKwuoBashScript(): File {
+        val dir = File(context.filesDir, ".kwuo").apply { mkdirs() }
+        val script = File(dir, "kwuo.bash")
+        runCatching {
+            context.assets.open("kwuo.bash").use { input ->
+                script.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+        return script
+    }
+
     fun applyEnvironment(env: MutableMap<String, String>) {
         if (!isInstalled()) return
         ensureRuntimeDirs()

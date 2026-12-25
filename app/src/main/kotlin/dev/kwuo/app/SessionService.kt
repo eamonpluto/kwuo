@@ -11,9 +11,12 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
-import dev.kwuo.session.AnsiCleaner
+import com.termux.terminal.TerminalSession
+import com.termux.terminal.TerminalSessionClient
+import dev.kwuo.session.BlockAssembler
 import dev.kwuo.session.BlockStatus
 import dev.kwuo.session.CommandBlock
+import dev.kwuo.session.MarkSplitter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,12 +26,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
+import java.security.SecureRandom
 
 /**
- * Foreground service owning Kwuo session state, command execution, interactive stdin,
- * wake lock, and atomic persistence (SPEC §4.4, §6.2, §6.3, §7).
+ * UI snapshot for a single session tab strip item.
  */
 data class SessionTab(
     val id: String,
@@ -36,12 +40,449 @@ data class SessionTab(
     val cwd: String,
     val blocks: List<CommandBlock>,
     val runningCommand: String? = null,
+    val altScreenActive: Boolean = false,
 )
 
+/**
+ * Foreground service owning per-tab persistent [TerminalSession] runtimes,
+ * MarkSplitter/BlockAssembler integration, interactive stdin, wake lock,
+ * and Room/FTS4 persistence (SPEC v2.0 §3.1, §3.6).
+ */
 class SessionService : Service() {
 
     inner class LocalBinder : Binder() {
         val service: SessionService get() = this@SessionService
+    }
+
+    /**
+     * Per-tab isolated runtime owning one persistent TerminalSession, MarkSplitter,
+     * and BlockAssembler shared directly between Chat and Full Terminal views.
+     */
+    inner class SessionRuntime(
+        val id: String,
+        var title: String,
+        initialCwd: String,
+        initialBlocks: List<CommandBlock>,
+    ) {
+        val nonce: String = generateNonce()
+        val markSplitter = MarkSplitter(nonce)
+        val assembler = BlockAssembler(
+            initialCwd = initialCwd,
+            idFactory = { idx -> "m-${System.currentTimeMillis()}-$idx" },
+        )
+
+        var cwd: String = initialCwd
+        val historyBlocks = initialBlocks.toMutableList()
+        var runningCommand: String? = null
+        var isEchoEnabled: Boolean = true
+        var altScreenActive: Boolean = false
+        var terminalTitle: String = title
+
+        // Shared persistent TerminalSession (null only if libtermux.so is unavailable)
+        var terminalSession: TerminalSession? = null
+        private var lastMergedAssemblerCount: Int = 0
+        private var activeBlockId: String? = null
+        private var pendingCommandHint: String? = null
+        private var useMarkProtocol: Boolean = false
+        private val rawCapture = StringBuilder()
+
+        // Non-native fallback process (used only when libtermux.so cannot load)
+        var fallbackProcess: Process? = null
+        var fallbackStdin: OutputStream? = null
+
+        val headlessClient: TerminalSessionClient = object : TerminalSessionClient {
+            override fun onTextChanged(changedSession: TerminalSession) {
+                val emu = changedSession.emulator
+                val nextAlt = emu?.isAlternateBufferActive ?: false
+                if (nextAlt != altScreenActive) {
+                    altScreenActive = nextAlt
+                    if (id == _activeSessionId.value) {
+                        _altScreenActive.value = nextAlt
+                    }
+                    syncTabsFlow()
+                }
+                val nextEcho = changedSession.isPtyEchoEnabled
+                if (nextEcho != isEchoEnabled) {
+                    isEchoEnabled = nextEcho
+                    if (id == _activeSessionId.value) {
+                        _isEchoEnabled.value = nextEcho
+                    }
+                }
+            }
+
+            override fun onTitleChanged(changedSession: TerminalSession) {
+                val t = changedSession.title?.trim().orEmpty()
+                if (t.isNotEmpty()) {
+                    terminalTitle = t
+                }
+            }
+
+            override fun onSessionFinished(finishedSession: TerminalSession) {
+                val code = finishedSession.exitStatus
+                runningCommand = null
+                altScreenActive = false
+                if (id == _activeSessionId.value) {
+                    _runningCommand.value = null
+                    _altScreenActive.value = false
+                }
+                appendInternalBlock(
+                    command = "session",
+                    output = "Shell exited (code $code). Run a command to start a new shell.",
+                    status = if (code == 0) BlockStatus.SUCCEEDED else BlockStatus.STOPPED,
+                    exitCode = code,
+                )
+                terminalSession = null
+                syncTabsFlow()
+                persistTab(this@SessionRuntime)
+            }
+
+            override fun onCopyTextToClipboard(session: TerminalSession, text: String?) {}
+            override fun onPasteTextFromClipboard(session: TerminalSession?) {}
+            override fun onBell(session: TerminalSession) {}
+            override fun onColorsChanged(session: TerminalSession) {}
+            override fun onTerminalCursorStateChange(state: Boolean) {}
+            override fun setTerminalShellPid(session: TerminalSession, pid: Int) {}
+            override fun getTerminalCursorStyle(): Int = 0
+            override fun logError(tag: String?, message: String?) {}
+            override fun logWarn(tag: String?, message: String?) {}
+            override fun logInfo(tag: String?, message: String?) {}
+            override fun logDebug(tag: String?, message: String?) {}
+            override fun logVerbose(tag: String?, message: String?) {}
+            override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {}
+            override fun logStackTrace(tag: String?, e: Exception?) {}
+            override fun hasLogLevelDebug(): Boolean = false
+            override fun hasLogLevelVerbose(): Boolean = false
+        }
+
+        fun ensureTerminalSession(): TerminalSession? {
+            val existing = terminalSession
+            if (existing != null && existing.isRunning) {
+                return existing
+            }
+            if (ptyNativeAvailable == false) return null
+
+            return try {
+                val shell = bootstrapManager.preferredShell()
+                val isBash = shell.endsWith("/bash")
+                val env = System.getenv().toMutableMap()
+                bootstrapManager.applyEnvironment(env)
+                useMarkProtocol = isBash
+                val args: Array<String> = if (isBash) {
+                    val rcFile = bootstrapManager.ensureKwuoBashScript()
+                    env["KWUO_NONCE"] = nonce
+                    arrayOf(shell, "--rcfile", rcFile.absolutePath, "-i")
+                } else {
+                    arrayOf(shell, "-i")
+                }
+                val envArray = env.entries.map { "${it.key}=${it.value}" }.toTypedArray()
+                val session = TerminalSession(
+                    shell,
+                    cwd.ifBlank { filesDir.absolutePath },
+                    args,
+                    envArray,
+                    4000,
+                    headlessClient,
+                )
+                session.setRawOutputFilter { buffer, length ->
+                    onRawPtyBytes(buffer, length)
+                }
+                // Initialize emulator eagerly so Chat mode can write commands before FullScreenTerminal ever opens.
+                session.ensureEmulatorInitialized(80, 24)
+                ptyNativeAvailable = true
+                terminalSession = session
+                lastMergedAssemblerCount = assembler.blocks().size
+                session
+            } catch (_: LinkageError) {
+                ptyNativeAvailable = false
+                null
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        /**
+         * Splits trusted OSC 133/7777 marks out BEFORE bytes reach TerminalEmulator.
+         */
+        private fun onRawPtyBytes(buffer: ByteArray, length: Int): ByteArray {
+            val chunk = buffer.copyOf(length)
+            val events = markSplitter.feed(chunk)
+            val passthrough = ByteArrayOutputStream(length)
+            var stateChanged = false
+            var markSeen = false
+
+            for (event in events) {
+                when (event) {
+                    is MarkSplitter.Event.Output -> {
+                        passthrough.write(event.bytes)
+                        if (useMarkProtocol) {
+                            assembler.onEvent(event)
+                            if (assembler.state == BlockAssembler.State.RUNNING) {
+                                stateChanged = true
+                            }
+                        } else if (activeBlockId != null) {
+                            val text = event.bytes.toString(Charsets.UTF_8)
+                            rawCapture.append(text)
+                            trimRingBuffer(rawCapture)
+                            stateChanged = true
+                        }
+                    }
+                    is MarkSplitter.Event.Mark -> {
+                        markSeen = true
+                        val prevState = assembler.state
+                        val prevCwd = assembler.cwd
+                        assembler.onEvent(event)
+                        if (assembler.cwd != prevCwd && assembler.cwd.isNotBlank()) {
+                            cwd = assembler.cwd
+                            stateChanged = true
+                        }
+                        if (prevState != assembler.state) {
+                            stateChanged = true
+                        }
+                    }
+                }
+            }
+
+            if (useMarkProtocol && (stateChanged || markSeen)) {
+                syncFromAssembler()
+            } else if (!useMarkProtocol && stateChanged) {
+                val targetId = activeBlockId
+                if (targetId != null) {
+                    val snapshot = rawCapture.toString()
+                    updateBlock(targetId) { it.copy(output = snapshot) }
+                }
+            }
+
+            // Refresh echo state on the active tab after PTY output arrives.
+            terminalSession?.let { s ->
+                val echo = s.isPtyEchoEnabled
+                if (echo != isEchoEnabled) {
+                    isEchoEnabled = echo
+                    if (id == _activeSessionId.value) {
+                        _isEchoEnabled.value = echo
+                    }
+                }
+            }
+
+            return passthrough.toByteArray()
+        }
+
+        private fun syncFromAssembler() {
+            // Update active running block from assembler
+            val active = assembler.activeBlock()
+            if (active != null) {
+                val cmdLabel = pendingCommandHint?.takeIf { it.isNotBlank() }
+                    ?: active.command.takeIf { it != "(running)" }
+                    ?: runningCommand
+                    ?: "(running)"
+                val boundedOutput = boundOutput(active.output)
+                runningCommand = cmdLabel
+                val currentId = activeBlockId
+                if (currentId != null) {
+                    updateBlock(currentId) {
+                        it.copy(
+                            command = cmdLabel,
+                            cwd = cwd,
+                            output = boundedOutput,
+                            status = BlockStatus.RUNNING,
+                        )
+                    }
+                } else {
+                    val newId = "b-${System.currentTimeMillis()}"
+                    activeBlockId = newId
+                    historyBlocks += CommandBlock(
+                        id = newId,
+                        command = cmdLabel,
+                        cwd = cwd,
+                        output = boundedOutput,
+                        status = BlockStatus.RUNNING,
+                    )
+                }
+                if (id == _activeSessionId.value) {
+                    _cwd.value = cwd
+                    _blocks.value = historyBlocks.toList()
+                    _runningCommand.value = runningCommand
+                }
+                syncTabsFlow()
+            }
+
+            // Finalize any newly completed blocks emitted by OSC 133;D
+            val completed = assembler.blocks()
+            if (completed.size > lastMergedAssemblerCount) {
+                for (i in lastMergedAssemblerCount until completed.size) {
+                    val done = completed[i]
+                    val finalOutput = boundOutput(done.output).trimEnd()
+                    val cmdLabel = pendingCommandHint?.takeIf { it.isNotBlank() }
+                        ?: done.command.takeIf { it != "(command)" }
+                        ?: "(command)"
+                    val autoCollapse = done.status == BlockStatus.SUCCEEDED && finalOutput.lines().size > 40
+                    val targetId = activeBlockId
+                    if (targetId != null) {
+                        updateBlock(targetId) {
+                            it.copy(
+                                command = cmdLabel,
+                                cwd = cwd,
+                                output = finalOutput,
+                                status = done.status,
+                                exitCode = done.exitCode,
+                                isCollapsed = autoCollapse,
+                            )
+                        }
+                        activeBlockId = null
+                    } else {
+                        historyBlocks += done.copy(
+                            command = cmdLabel,
+                            cwd = cwd,
+                            output = finalOutput,
+                            isCollapsed = autoCollapse,
+                        )
+                    }
+                    pendingCommandHint = null
+                }
+                lastMergedAssemblerCount = completed.size
+                runningCommand = null
+                if (id == _activeSessionId.value) {
+                    _cwd.value = cwd
+                    _blocks.value = historyBlocks.toList()
+                    _runningCommand.value = null
+                }
+                syncTabsFlow()
+                persistTab(this)
+                updateNotification("Session active")
+            }
+        }
+
+        fun restoreHeadlessClient() {
+            terminalSession?.updateTerminalSessionClient(headlessClient)
+        }
+
+        fun executeInPersistentSession(cmd: String): Boolean {
+            val session = ensureTerminalSession() ?: return false
+            val blockId = "b-${System.currentTimeMillis()}"
+            activeBlockId = blockId
+            pendingCommandHint = cmd
+            runningCommand = cmd
+            rawCapture.setLength(0)
+            historyBlocks += CommandBlock(
+                id = blockId,
+                command = cmd,
+                cwd = cwd,
+                output = "",
+                status = BlockStatus.RUNNING,
+            )
+            if (id == _activeSessionId.value) {
+                _blocks.value = historyBlocks.toList()
+                _runningCommand.value = cmd
+            }
+            syncTabsFlow()
+            persistTab(this)
+            updateNotification("Running: $cmd")
+
+            session.write("$cmd\n")
+            return true
+        }
+
+        fun sendRawStdin(text: String, echoOff: Boolean) {
+            val session = terminalSession
+            if (session != null && session.isRunning) {
+                session.write("$text\n")
+            } else {
+                val stream = fallbackStdin ?: return
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        stream.write("$text\n".toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    }
+                }
+            }
+            // Never persist or append hidden (echo-off) input.
+            if (!echoOff && text.isNotEmpty()) {
+                val runningId = historyBlocks.lastOrNull { it.status == BlockStatus.RUNNING }?.id
+                if (runningId != null) {
+                    updateBlock(runningId) { it.copy(output = it.output + "\n> $text\n") }
+                    if (id == _activeSessionId.value) {
+                        _blocks.value = historyBlocks.toList()
+                    }
+                }
+            }
+        }
+
+        fun sendEof() {
+            val session = terminalSession
+            if (session != null && session.isRunning) {
+                session.write(byteArrayOf(4), 0, 1) // Ctrl-D
+                return
+            }
+            val stream = fallbackStdin ?: return
+            scope.launch(Dispatchers.IO) {
+                runCatching { stream.close() }
+            }
+        }
+
+        fun interruptRunning() {
+            val session = terminalSession
+            if (session != null && session.isRunning) {
+                // Send Ctrl-C (ETX) to PTY line discipline first, preserving the persistent shell!
+                session.write(byteArrayOf(3), 0, 1)
+                return
+            }
+            fallbackProcess?.destroy()
+            fallbackProcess = null
+            fallbackStdin = null
+            runningCommand = null
+            activeBlockId = null
+            if (id == _activeSessionId.value) {
+                _runningCommand.value = null
+            }
+            syncTabsFlow()
+            updateNotification("Session active")
+        }
+
+        fun destroy() {
+            runCatching { terminalSession?.finishIfRunning() }
+            terminalSession = null
+            runCatching { fallbackProcess?.destroy() }
+            fallbackProcess = null
+            fallbackStdin = null
+        }
+
+        fun appendInternalBlock(
+            command: String,
+            output: String,
+            status: BlockStatus,
+            exitCode: Int?,
+        ) {
+            historyBlocks += CommandBlock(
+                id = "sys-${System.currentTimeMillis()}-${historyBlocks.size}",
+                command = command,
+                cwd = cwd,
+                output = output,
+                status = status,
+                exitCode = exitCode,
+            )
+            if (id == _activeSessionId.value) {
+                _blocks.value = historyBlocks.toList()
+            }
+            syncTabsFlow()
+        }
+
+        fun updateBlock(blockId: String, transform: (CommandBlock) -> CommandBlock) {
+            val idx = historyBlocks.indexOfFirst { it.id == blockId }
+            if (idx >= 0) {
+                historyBlocks[idx] = transform(historyBlocks[idx])
+                if (id == _activeSessionId.value) {
+                    _blocks.value = historyBlocks.toList()
+                }
+            }
+        }
+
+        fun toTab(): SessionTab = SessionTab(
+            id = id,
+            title = title,
+            cwd = cwd,
+            blocks = historyBlocks.toList(),
+            runningCommand = runningCommand,
+            altScreenActive = altScreenActive,
+        )
     }
 
     private val binder = LocalBinder()
@@ -51,14 +492,11 @@ class SessionService : Service() {
         private set
     private var wakeLock: PowerManager.WakeLock? = null
 
-    private var activeProcess: Process? = null
-    private var activePty: TermuxPtyProcess? = null
-    private var activeStdin: OutputStream? = null
     @Volatile
     private var ptyNativeAvailable: Boolean? = null
 
     private var sessionCounter = 1
-    private val tabMap = LinkedHashMap<String, SessionTab>()
+    private val runtimes = LinkedHashMap<String, SessionRuntime>()
 
     private val _sessions = MutableStateFlow<List<SessionTab>>(emptyList())
     val sessions: StateFlow<List<SessionTab>> = _sessions.asStateFlow()
@@ -88,107 +526,129 @@ class SessionService : Service() {
         super.onCreate()
         store = SessionStore(applicationContext)
         bootstrapManager = BootstrapManager(applicationContext)
-        val restored = store.load()
-        val firstTab = SessionTab(
-            id = "s-1",
-            title = "Shell 1",
-            cwd = restored.cwd,
-            blocks = restored.blocks,
-        )
-        tabMap[firstTab.id] = firstTab
-        _sessions.value = tabMap.values.toList()
-        _activeSessionId.value = firstTab.id
-        _cwd.value = restored.cwd
-        _blocks.value = restored.blocks
+
+        // Probe native PTY availability once.
+        ptyNativeAvailable = try {
+            System.loadLibrary("termux")
+            true
+        } catch (_: Throwable) {
+            false
+        }
+
+        val restoredSessions = store.loadAllSessions()
+        for (ps in restoredSessions) {
+            val runtime = SessionRuntime(
+                id = ps.id,
+                title = ps.title,
+                initialCwd = ps.cwd,
+                initialBlocks = ps.blocks,
+            )
+            runtimes[runtime.id] = runtime
+            val num = ps.id.removePrefix("s-").toIntOrNull()
+            if (num != null && num > sessionCounter) sessionCounter = num
+        }
+
+        val first = runtimes.values.first()
+        _activeSessionId.value = first.id
+        emitActiveState(first)
+        syncTabsFlow()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification("Session active"))
     }
 
+    fun activeRuntime(): SessionRuntime? = runtimes[_activeSessionId.value]
+
+    fun getOrCreateActiveTerminalSession(): TerminalSession? =
+        activeRuntime()?.ensureTerminalSession()
+
+    fun restoreActiveHeadlessClient() {
+        activeRuntime()?.restoreHeadlessClient()
+    }
+
     fun newSession() {
-        saveActiveIntoTab()
         sessionCounter += 1
         val id = "s-$sessionCounter"
         val defaultCwd = _cwd.value.ifBlank { filesDir.absolutePath }
-        val tab = SessionTab(
+        val welcome = listOf(
+            CommandBlock(
+                id = "welcome-$id",
+                command = "kwuo",
+                cwd = defaultCwd,
+                output = "New session started in $defaultCwd.",
+                status = BlockStatus.SUCCEEDED,
+                exitCode = 0,
+            )
+        )
+        val runtime = SessionRuntime(
             id = id,
             title = "Shell $sessionCounter",
-            cwd = defaultCwd,
-            blocks = listOf(
-                CommandBlock(
-                    id = "welcome-$id",
-                    command = "kwuo",
-                    cwd = defaultCwd,
-                    output = "New session started in $defaultCwd.",
-                    status = BlockStatus.SUCCEEDED,
-                    exitCode = 0,
-                )
-            ),
+            initialCwd = defaultCwd,
+            initialBlocks = welcome,
         )
-        tabMap[id] = tab
+        runtimes[id] = runtime
         _activeSessionId.value = id
-        _cwd.value = tab.cwd
-        _blocks.value = tab.blocks
-        _runningCommand.value = tab.runningCommand
-        _sessions.value = tabMap.values.toList()
+        emitActiveState(runtime)
+        syncTabsFlow()
+        persistTab(runtime)
     }
 
     fun switchSession(id: String) {
-        if (id == _activeSessionId.value || !tabMap.containsKey(id)) return
-        saveActiveIntoTab()
-        val target = tabMap[id] ?: return
+        if (id == _activeSessionId.value) return
+        val target = runtimes[id] ?: return
         _activeSessionId.value = id
-        _cwd.value = target.cwd
-        _blocks.value = target.blocks
-        _runningCommand.value = target.runningCommand
-        _sessions.value = tabMap.values.toList()
+        emitActiveState(target)
+        syncTabsFlow()
     }
 
     fun closeSession(id: String) {
-        if (tabMap.size <= 1) return
-        tabMap.remove(id)
+        if (runtimes.size <= 1) return
+        val removed = runtimes.remove(id) ?: return
+        removed.destroy()
+        scope.launch(Dispatchers.IO) { store.deleteSession(id) }
         if (_activeSessionId.value == id) {
-            val next = tabMap.values.first()
+            val next = runtimes.values.first()
             _activeSessionId.value = next.id
-            _cwd.value = next.cwd
-            _blocks.value = next.blocks
-            _runningCommand.value = next.runningCommand
+            emitActiveState(next)
         }
-        _sessions.value = tabMap.values.toList()
+        syncTabsFlow()
     }
 
     fun setAltScreen(active: Boolean) {
+        val rt = activeRuntime() ?: return
+        rt.altScreenActive = active
         _altScreenActive.value = active
+        syncTabsFlow()
     }
 
     fun appendSummaryBlock(summary: String) {
-        val id = "sum-${System.currentTimeMillis()}"
-        _blocks.value = _blocks.value + CommandBlock(
-            id = id,
+        val rt = activeRuntime() ?: return
+        rt.appendInternalBlock(
             command = "full terminal",
-            cwd = _cwd.value.ifBlank { filesDir.absolutePath },
             output = summary,
             status = BlockStatus.SUCCEEDED,
             exitCode = 0,
         )
-        saveActiveIntoTab()
-        persist()
+        persistTab(rt)
     }
 
-    private fun saveActiveIntoTab() {
-        val activeId = _activeSessionId.value
-        val existing = tabMap[activeId] ?: return
-        tabMap[activeId] = existing.copy(
-            cwd = _cwd.value,
-            blocks = _blocks.value,
-            runningCommand = _runningCommand.value,
-        )
-        _sessions.value = tabMap.values.toList()
+    private fun emitActiveState(rt: SessionRuntime) {
+        _cwd.value = rt.cwd
+        _blocks.value = rt.historyBlocks.toList()
+        _runningCommand.value = rt.runningCommand
+        _isEchoEnabled.value = rt.isEchoEnabled
+        _altScreenActive.value = rt.altScreenActive
+    }
+
+    private fun syncTabsFlow() {
+        _sessions.value = runtimes.values.map { it.toTab() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_EXIT) {
-            stopRunning()
-            persist()
+            runtimes.values.forEach { rt ->
+                persistTab(rt)
+                rt.destroy()
+            }
             wakeLock?.let { if (it.isHeld) it.release() }
             _wakeLockHeld.value = false
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -203,226 +663,153 @@ class SessionService : Service() {
     fun executeCommand(rawCmd: String) {
         val cmd = rawCmd.trim()
         if (cmd.isEmpty()) return
+        val rt = activeRuntime() ?: return
 
-        // Handle simple `cd` directly so the session cwd stays updated.
+        // Prefer the unified persistent TerminalSession per tab when native PTY is loaded.
+        if (ptyNativeAvailable != false && rt.executeInPersistentSession(cmd)) {
+            return
+        }
+
+        // Fallback one-shot ProcessBuilder (only when libtermux.so is unavailable).
+        executeFallbackCommand(rt, cmd)
+    }
+
+    private fun executeFallbackCommand(rt: SessionRuntime, cmd: String) {
         if (cmd == "cd" || cmd.startsWith("cd ")) {
             val target = cmd.removePrefix("cd").trim().ifEmpty { filesDir.absolutePath }
-            val resolved = if (target.startsWith("/")) File(target) else File(_cwd.value, target)
-            val id = "b-${System.currentTimeMillis()}"
+            val resolved = if (target.startsWith("/")) File(target) else File(rt.cwd, target)
             if (resolved.exists() && resolved.isDirectory) {
                 val canonical = resolved.canonicalPath
-                _cwd.value = canonical
-                _blocks.value = _blocks.value + CommandBlock(
-                    id = id,
-                    command = cmd,
-                    cwd = canonical,
-                    output = "",
-                    status = BlockStatus.SUCCEEDED,
-                    exitCode = 0,
-                )
+                rt.cwd = canonical
+                rt.appendInternalBlock(cmd, "", BlockStatus.SUCCEEDED, 0)
+                if (rt.id == _activeSessionId.value) _cwd.value = canonical
             } else {
-                _blocks.value = _blocks.value + CommandBlock(
-                    id = id,
-                    command = cmd,
-                    cwd = _cwd.value,
-                    output = "cd: no such directory: $target",
-                    status = BlockStatus.FAILED,
-                    exitCode = 1,
-                )
+                rt.appendInternalBlock(cmd, "cd: no such directory: $target", BlockStatus.FAILED, 1)
             }
-            persist()
+            persistTab(rt)
             return
         }
 
         val id = "b-${System.currentTimeMillis()}"
-        val currentCwd = _cwd.value.ifBlank { filesDir.absolutePath }
-        val newBlock = CommandBlock(
+        val currentCwd = rt.cwd.ifBlank { filesDir.absolutePath }
+        rt.historyBlocks += CommandBlock(
             id = id,
             command = cmd,
             cwd = currentCwd,
             output = "",
             status = BlockStatus.RUNNING,
         )
-        _blocks.value = _blocks.value + newBlock
-        _runningCommand.value = cmd
-        persist()
+        rt.runningCommand = cmd
+        if (rt.id == _activeSessionId.value) {
+            _blocks.value = rt.historyBlocks.toList()
+            _runningCommand.value = cmd
+        }
+        syncTabsFlow()
+        persistTab(rt)
         updateNotification("Running: $cmd")
 
         scope.launch {
             val outputBuilder = StringBuilder()
             val exitCode = withContext(Dispatchers.IO) {
                 try {
-                    val shell = bootstrapManager.preferredShell()
-                    val env = System.getenv().toMutableMap()
-                    bootstrapManager.applyEnvironment(env)
-                    if (ptyNativeAvailable != false) {
-                        val pty = TermuxPtyProcess(
-                            cmd = shell,
-                            cwd = currentCwd,
-                            args = arrayOf(shell, "-c", cmd),
-                            env = env,
-                            scope = scope,
-                        )
-                        ptyNativeAvailable = true
-                        activePty = pty
-                        val collector = launch {
-                            pty.output.collect { bytes ->
-                                val chunk = String(bytes, Charsets.UTF_8)
-                                if (chunk.contains("\u001b[?1049h")) {
-                                    _altScreenActive.value = true
-                                } else if (chunk.contains("\u001b[?1049l")) {
-                                    _altScreenActive.value = false
-                                }
-                                _isEchoEnabled.value = pty.isEchoEnabled()
-                                outputBuilder.append(chunk)
-                                val snapshot = AnsiCleaner.clean(outputBuilder.toString())
-                                withContext(Dispatchers.Main.immediate) {
-                                    _blocks.value = _blocks.value.map {
-                                        if (it.id == id) it.copy(output = snapshot) else it
-                                    }
-                                }
-                            }
+                    val pb = ProcessBuilder(bootstrapManager.preferredShell(), "-c", cmd)
+                        .directory(File(currentCwd))
+                        .redirectErrorStream(true)
+                    bootstrapManager.applyEnvironment(pb.environment())
+                    val proc = pb.start()
+                    rt.fallbackProcess = proc
+                    rt.fallbackStdin = proc.outputStream
+                    val buf = CharArray(2048)
+                    val reader = proc.inputStream.bufferedReader()
+                    while (true) {
+                        val n = reader.read(buf)
+                        if (n <= 0) break
+                        outputBuilder.append(buf, 0, n)
+                        trimRingBuffer(outputBuilder)
+                        val snapshot = outputBuilder.toString()
+                        withContext(Dispatchers.Main.immediate) {
+                            rt.updateBlock(id) { it.copy(output = snapshot) }
                         }
-                        val code = pty.exit.await()
-                        collector.cancel()
-                        code
-                    } else {
-                        throw UnsatisfiedLinkError("libtermux.so unavailable")
                     }
-                } catch (_: LinkageError) {
-                    ptyNativeAvailable = false
-                    try {
-                        val pb = ProcessBuilder(bootstrapManager.preferredShell(), "-c", cmd)
-                            .directory(File(currentCwd))
-                            .redirectErrorStream(true)
-                        bootstrapManager.applyEnvironment(pb.environment())
-                        val proc = pb.start()
-                        activeProcess = proc
-                        activeStdin = proc.outputStream
-                        val buf = CharArray(2048)
-                        val reader = proc.inputStream.bufferedReader()
-                        while (true) {
-                            val n = reader.read(buf)
-                            if (n <= 0) break
-                            val chunk = String(buf, 0, n)
-                            outputBuilder.append(chunk)
-                            val snapshot = AnsiCleaner.clean(outputBuilder.toString())
-                            withContext(Dispatchers.Main.immediate) {
-                                _blocks.value = _blocks.value.map {
-                                    if (it.id == id) it.copy(output = snapshot) else it
-                                }
-                            }
-                        }
-                        proc.waitFor()
-                    } catch (e: Throwable) {
-                        outputBuilder.append(e.message ?: "Failed to execute command")
-                        127
-                    }
+                    proc.waitFor()
                 } catch (e: Throwable) {
                     outputBuilder.append(e.message ?: "Failed to execute command")
                     127
                 } finally {
-                    activePty?.closeQuietly()
-                    activePty = null
-                    activeProcess = null
-                    activeStdin = null
+                    rt.fallbackProcess = null
+                    rt.fallbackStdin = null
                 }
             }
-            val finalOutput = AnsiCleaner.clean(outputBuilder.toString()).trimEnd()
+            val finalOutput = outputBuilder.toString().trimEnd()
             val status = when (exitCode) {
                 0 -> BlockStatus.SUCCEEDED
                 130, 143 -> BlockStatus.STOPPED
                 else -> BlockStatus.FAILED
             }
             val autoCollapse = status == BlockStatus.SUCCEEDED && finalOutput.lines().size > 40
-            _blocks.value = _blocks.value.map {
-                if (it.id == id) {
-                    it.copy(
-                        output = finalOutput,
-                        status = status,
-                        exitCode = exitCode,
-                        isCollapsed = autoCollapse,
-                    )
-                } else it
+            rt.updateBlock(id) {
+                it.copy(
+                    output = finalOutput,
+                    status = status,
+                    exitCode = exitCode,
+                    isCollapsed = autoCollapse,
+                )
             }
-            _runningCommand.value = null
-            persist()
+            rt.runningCommand = null
+            if (rt.id == _activeSessionId.value) {
+                _runningCommand.value = null
+            }
+            syncTabsFlow()
+            persistTab(rt)
             updateNotification("Session active")
         }
     }
 
     /**
-     * Sends text to the currently running command's stdin.
+     * Sends text to the active tab's persistent PTY or fallback stdin.
      * Hidden (echo-off) input is never stored or logged.
      */
     fun sendStdin(text: String, echoOff: Boolean = false) {
-        val pty = activePty
-        if (pty != null) {
-            scope.launch {
-                pty.write((text + "\n").toByteArray(Charsets.UTF_8))
-            }
-        } else {
-            val stream = activeStdin ?: return
-            scope.launch(Dispatchers.IO) {
-                runCatching {
-                    stream.write((text + "\n").toByteArray(Charsets.UTF_8))
-                    stream.flush()
-                }
-            }
-        }
-        // Intentionally never persist or append echoOff input.
-        if (!echoOff && text.isNotEmpty()) {
-            val runningId = _blocks.value.lastOrNull { it.status == BlockStatus.RUNNING }?.id
-            if (runningId != null) {
-                _blocks.value = _blocks.value.map {
-                    if (it.id == runningId) it.copy(output = it.output + "\n> $text\n") else it
-                }
-            }
-        }
+        activeRuntime()?.sendRawStdin(text, echoOff)
     }
 
     fun sendEof() {
-        val pty = activePty
-        if (pty != null) {
-            scope.launch { pty.write(byteArrayOf(4)) } // Ctrl-D
-            return
-        }
-        val stream = activeStdin ?: return
-        scope.launch(Dispatchers.IO) {
-            runCatching { stream.close() }
-        }
+        activeRuntime()?.sendEof()
     }
 
     fun stopRunning() {
-        activePty?.let { pty ->
-            pty.signal(2) // SIGINT to foreground process group
-            pty.closeQuietly()
-        }
-        activePty = null
-        activeProcess?.destroy()
-        activeProcess = null
-        activeStdin = null
-        _runningCommand.value = null
-        updateNotification("Session active")
+        activeRuntime()?.interruptRunning()
     }
 
     fun togglePin(id: String) {
-        _blocks.value = _blocks.value.map {
-            if (it.id == id) it.copy(isPinned = !it.isPinned) else it
-        }
-        persist()
+        val rt = activeRuntime() ?: return
+        rt.updateBlock(id) { it.copy(isPinned = !it.isPinned) }
+        syncTabsFlow()
+        persistTab(rt)
     }
 
     fun toggleCollapse(id: String) {
-        _blocks.value = _blocks.value.map {
-            if (it.id == id) it.copy(isCollapsed = !it.isCollapsed) else it
-        }
-        persist()
+        val rt = activeRuntime() ?: return
+        rt.updateBlock(id) { it.copy(isCollapsed = !it.isCollapsed) }
+        syncTabsFlow()
+        persistTab(rt)
     }
 
     fun clearHistory() {
-        _blocks.value = _blocks.value.filter { it.isPinned || it.status == BlockStatus.RUNNING }
-        persist()
+        val rt = activeRuntime() ?: return
+        val kept = rt.historyBlocks.filter { it.isPinned || it.status == BlockStatus.RUNNING }
+        rt.historyBlocks.clear()
+        rt.historyBlocks.addAll(kept)
+        _blocks.value = rt.historyBlocks.toList()
+        syncTabsFlow()
+        scope.launch(Dispatchers.IO) { store.clearUnpinned(rt.id) }
+    }
+
+    suspend fun searchHistoryFts(query: String): List<CommandBlock> {
+        val sid = _activeSessionId.value
+        return withContext(Dispatchers.IO) {
+            store.searchBlocks(sid, query)
+        }
     }
 
     fun listBin(): List<File> {
@@ -451,11 +838,14 @@ class SessionService : Service() {
         }
     }
 
-    private fun persist() {
-        val snapshotCwd = _cwd.value
-        val snapshotBlocks = _blocks.value
+    private fun persistTab(rt: SessionRuntime) {
+        val sortOrder = runtimes.keys.indexOf(rt.id).coerceAtLeast(0)
+        val snapshotCwd = rt.cwd
+        val snapshotBlocks = rt.historyBlocks.toList()
+        val snapshotTitle = rt.title
+        val snapshotId = rt.id
         scope.launch(Dispatchers.IO) {
-            store.save(snapshotCwd, snapshotBlocks)
+            store.saveSession(snapshotId, snapshotTitle, snapshotCwd, snapshotBlocks, sortOrder)
         }
     }
 
@@ -509,7 +899,10 @@ class SessionService : Service() {
 
     override fun onDestroy() {
         wakeLock?.let { if (it.isHeld) it.release() }
-        persist()
+        runtimes.values.forEach { rt ->
+            persistTab(rt)
+            rt.destroy()
+        }
         scope.cancel()
         super.onDestroy()
     }
@@ -518,5 +911,24 @@ class SessionService : Service() {
         const val CHANNEL_ID = "kwuo_session_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_EXIT = "dev.kwuo.app.ACTION_EXIT"
+        private const val MAX_RING_CHARS = 256 * 1024
+
+        private val rng = SecureRandom()
+
+        private fun generateNonce(): String {
+            val bytes = ByteArray(12)
+            rng.nextBytes(bytes)
+            return bytes.joinToString("") { "%02x".format(it) }
+        }
+
+        private fun trimRingBuffer(sb: StringBuilder) {
+            if (sb.length > MAX_RING_CHARS) {
+                val drop = sb.length - MAX_RING_CHARS
+                sb.delete(0, drop)
+            }
+        }
+
+        private fun boundOutput(text: String): String =
+            if (text.length > MAX_RING_CHARS) text.takeLast(MAX_RING_CHARS) else text
     }
 }

@@ -56,6 +56,13 @@ public final class TerminalSession extends TerminalOutput {
     /** Callback which gets notified when a session finishes or changes title. */
     TerminalSessionClient mClient;
 
+    /** Optional hook invoked on the main thread before PTY bytes enter {@link TerminalEmulator}. */
+    public interface RawOutputFilter {
+        byte[] filter(byte[] buffer, int length);
+    }
+
+    private volatile RawOutputFilter mRawOutputFilter;
+
     /** The pid of the shell process. 0 if not started and -1 if finished running. */
     int mShellPid;
 
@@ -89,6 +96,13 @@ public final class TerminalSession extends TerminalOutput {
         this.mEnv = env;
         this.mTranscriptRows = transcriptRows;
         this.mClient = client;
+    }
+
+    /**
+     * @param filter Optional filter to strip protocol marks before {@link TerminalEmulator} parses output.
+     */
+    public void setRawOutputFilter(RawOutputFilter filter) {
+        mRawOutputFilter = filter;
     }
 
     /**
@@ -303,6 +317,36 @@ public final class TerminalSession extends TerminalOutput {
         return mShellPid;
     }
 
+    /** Returns true when PTY echo is enabled (or when native PTY is unavailable). */
+    public boolean isPtyEchoEnabled() {
+        if (!isRunning() || mTerminalFileDescriptor <= 0) return true;
+        try {
+            return JNI.isPtyEchoEnabled(mTerminalFileDescriptor);
+        } catch (UnsatisfiedLinkError | RuntimeException e) {
+            return true;
+        }
+    }
+
+    /** Sends a POSIX signal to the shell's process group (falling back to the shell PID). */
+    public void sendSignal(int signal) {
+        if (!isRunning() || mShellPid <= 0) return;
+        try {
+            Os.kill(-mShellPid, signal);
+        } catch (ErrnoException e) {
+            try {
+                Os.kill(mShellPid, signal);
+            } catch (ErrnoException ignored) {
+            }
+        }
+    }
+
+    /** Ensures the emulator and subprocess are started even before a TerminalView attaches. */
+    public void ensureEmulatorInitialized(int columns, int rows) {
+        if (mEmulator == null) {
+            initializeEmulator(columns, rows, 0, 0);
+        }
+    }
+
     /** Returns the shell's working directory or null if it was unavailable. */
     public String getCwd() {
         if (mShellPid < 1) {
@@ -356,7 +400,15 @@ public final class TerminalSession extends TerminalOutput {
 
             int bytesRead = mProcessToTerminalIOQueue.read(mReceiveBuffer, false);
             if (bytesRead > 0) {
-                mEmulator.append(mReceiveBuffer, bytesRead);
+                RawOutputFilter filter = mRawOutputFilter;
+                if (filter != null) {
+                    byte[] filtered = filter.filter(mReceiveBuffer, bytesRead);
+                    if (filtered != null && filtered.length > 0) {
+                        mEmulator.append(filtered, filtered.length);
+                    }
+                } else {
+                    mEmulator.append(mReceiveBuffer, bytesRead);
+                }
                 notifyScreenUpdate();
             }
 

@@ -23,7 +23,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,6 +41,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -53,11 +55,15 @@ import androidx.compose.ui.unit.sp
 import dev.kwuo.catalog.CatalogAction
 import dev.kwuo.catalog.DefaultCatalog
 import dev.kwuo.catalog.KeywordSearch
+import dev.kwuo.session.AnsiParser
 import dev.kwuo.session.BlockStatus
 import dev.kwuo.session.CommandBlock
+import dev.kwuo.session.ExitCodeExplainer
+import dev.kwuo.session.MarkdownExporter
 import dev.kwuo.session.PromptDetector
 import dev.kwuo.session.RiskAssessment
 import dev.kwuo.session.RiskChecker
+import dev.kwuo.session.TabCompleter
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
@@ -94,6 +100,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             var themeId by remember { mutableStateOf(prefs.getTheme()) }
             var smartMatch by remember { mutableStateOf(prefs.isSmartMatchEnabled()) }
+            var autoAltScreen by remember { mutableStateOf(prefs.isAutoAltScreenEnabled()) }
+            var manualFullScreen by remember { mutableStateOf(false) }
             val palette = KwuoThemes.byId(themeId)
 
             MaterialTheme(colorScheme = KwuoThemes.toColorScheme(palette)) {
@@ -117,14 +125,22 @@ class MainActivity : ComponentActivity() {
                 val altScreenActive by altScreenFlow.collectAsState()
 
                 val bootstrapMgr = remember(svc) { svc?.bootstrapManager ?: BootstrapManager(this) }
+                val showFullTerminal = manualFullScreen || (autoAltScreen && altScreenActive)
 
-                if (altScreenActive) {
+                if (showFullTerminal) {
+                    val sharedSession = remember(svc, activeSessionId) {
+                        svc?.getOrCreateActiveTerminalSession()
+                    }
+                    val tabTitle = sessions.firstOrNull { it.id == activeSessionId }?.title ?: "Full Terminal"
                     FullScreenTerminal(
                         palette = palette,
-                        cwd = cwd.ifBlank { fallbackCwd },
-                        bootstrapManager = bootstrapMgr,
+                        session = sharedSession,
+                        sessionTitle = tabTitle,
+                        onDetach = { svc?.restoreActiveHeadlessClient() },
                         onExit = { summary ->
+                            manualFullScreen = false
                             svc?.setAltScreen(false)
+                            svc?.restoreActiveHeadlessClient()
                             svc?.appendSummaryBlock(summary)
                         },
                     )
@@ -139,6 +155,7 @@ class MainActivity : ComponentActivity() {
                         wakeLockHeld = wakeLockHeld,
                         isEchoEnabled = isEchoEnabled,
                         smartMatchEnabled = smartMatch,
+                        autoAltScreenEnabled = autoAltScreen,
                         bootstrapManager = bootstrapMgr,
                         onThemeChange = {
                             themeId = it
@@ -148,10 +165,14 @@ class MainActivity : ComponentActivity() {
                             smartMatch = it
                             prefs.setSmartMatchEnabled(it)
                         },
+                        onAutoAltScreenChange = {
+                            autoAltScreen = it
+                            prefs.setAutoAltScreenEnabled(it)
+                        },
                         onNewSession = { svc?.newSession() },
                         onSwitchSession = { svc?.switchSession(it) },
                         onCloseSession = { svc?.closeSession(it) },
-                        onOpenFullTerminal = { svc?.setAltScreen(true) },
+                        onOpenFullTerminal = { manualFullScreen = true },
                         onRunCommand = { svc?.executeCommand(it) },
                         onSendStdin = { text, echoOff -> svc?.sendStdin(text, echoOff) },
                         onSendEof = { svc?.sendEof() },
@@ -160,6 +181,7 @@ class MainActivity : ComponentActivity() {
                         onToggleCollapse = { svc?.toggleCollapse(it) },
                         onToggleWakeLock = { svc?.toggleWakeLock() },
                         onClearHistory = { svc?.clearHistory() },
+                        onSearchFts = { query -> svc?.searchHistoryFts(query) ?: emptyList() },
                         onListBin = { svc?.listBin() ?: emptyList() },
                         onRestoreBin = { svc?.restoreFromBin(it) ?: false },
                     )
@@ -195,9 +217,11 @@ fun KwuoScreen(
     wakeLockHeld: Boolean,
     isEchoEnabled: Boolean,
     smartMatchEnabled: Boolean,
+    autoAltScreenEnabled: Boolean,
     bootstrapManager: BootstrapManager,
     onThemeChange: (KwuoThemeId) -> Unit,
     onSmartMatchChange: (Boolean) -> Unit,
+    onAutoAltScreenChange: (Boolean) -> Unit,
     onNewSession: () -> Unit,
     onSwitchSession: (String) -> Unit,
     onCloseSession: (String) -> Unit,
@@ -210,6 +234,7 @@ fun KwuoScreen(
     onToggleCollapse: (String) -> Unit,
     onToggleWakeLock: () -> Unit,
     onClearHistory: () -> Unit,
+    onSearchFts: suspend (String) -> List<CommandBlock>,
     onListBin: () -> List<File>,
     onRestoreBin: (File) -> Boolean,
 ) {
@@ -222,10 +247,32 @@ fun KwuoScreen(
     var echoOff by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var ftsResults by remember { mutableStateOf<List<CommandBlock>?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var showBin by remember { mutableStateOf(false) }
     var binItems by remember { mutableStateOf<List<File>>(emptyList()) }
     var pendingRisk by remember { mutableStateOf<Pair<String, RiskAssessment>?>(null) }
+
+    // History ↑/↓ navigation state (reset when active session changes)
+    var historyCursor by remember(activeSessionId) { mutableIntStateOf(-1) }
+    var draftBeforeHistory by remember(activeSessionId) { mutableStateOf("") }
+
+    // Tab completion candidate chips
+    var tabCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    // Smart follow-tail & floating "↓ New output" pill
+    var hasUnseenOutput by remember { mutableStateOf(false) }
+    val isNearBottom by remember {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val total = layout.totalItemsCount
+            if (total == 0) true
+            else {
+                val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= total - 2
+            }
+        }
+    }
 
     var bootstrapInstalled by remember { mutableStateOf(bootstrapManager.isInstalled()) }
     var bootstrapBusy by remember { mutableStateOf(false) }
@@ -233,18 +280,38 @@ fun KwuoScreen(
     var dismissBootstrapCard by remember { mutableStateOf(false) }
     var showRestartPrompt by remember { mutableStateOf(false) }
 
-    val lastOutputForEcho = blocks.lastOrNull()?.output.orEmpty()
-    LaunchedEffect(isEchoEnabled, runningCommand, lastOutputForEcho) {
+    val commandHistory = remember(blocks) {
+        blocks.asSequence()
+            .map { it.command.trim() }
+            .filter { it.isNotEmpty() && it != "kwuo" && it != "full terminal" && it != "session" }
+            .distinct()
+            .toList()
+    }
+
+    val lastPlainOutputForEcho = remember(blocks) {
+        AnsiParser.parse(blocks.lastOrNull()?.output.orEmpty()).text
+    }
+    LaunchedEffect(isEchoEnabled, runningCommand, lastPlainOutputForEcho) {
         if (runningCommand == null) {
             echoOff = false
         } else {
-            val prompt = PromptDetector.detect(lastOutputForEcho)
+            val prompt = PromptDetector.detect(lastPlainOutputForEcho)
             echoOff = when {
                 prompt?.kind == PromptDetector.Kind.SECRET -> true
                 !isEchoEnabled && !PromptDetector.isLikelyRemoteSshEchoOff(runningCommand, isEchoEnabled, prompt) -> true
                 isEchoEnabled -> false
                 else -> false
             }
+        }
+    }
+
+    // Room FTS4 search when query is non-blank (falls back gracefully to in-memory filter)
+    LaunchedEffect(searchQuery, activeSessionId) {
+        if (searchQuery.isBlank()) {
+            ftsResults = null
+        } else {
+            val res = onSearchFts(searchQuery)
+            ftsResults = if (res.isNotEmpty()) res else null
         }
     }
 
@@ -282,25 +349,41 @@ fun KwuoScreen(
         }
     }
 
-    val visibleBlocks = remember(blocks, searchQuery) {
-        if (searchQuery.isBlank()) blocks
-        else {
-            val q = searchQuery.lowercase()
-            blocks.filter {
-                it.command.lowercase().contains(q) || it.output.lowercase().contains(q)
+    val visibleBlocks = remember(blocks, searchQuery, ftsResults) {
+        when {
+            searchQuery.isBlank() -> blocks
+            ftsResults != null -> ftsResults!!
+            else -> {
+                val q = searchQuery.lowercase()
+                blocks.filter {
+                    it.command.lowercase().contains(q) ||
+                        AnsiParser.parse(it.output).text.lowercase().contains(q)
+                }
             }
         }
     }
 
     val pinnedBlocks = remember(blocks) { blocks.filter { it.isPinned } }
 
-    LaunchedEffect(visibleBlocks.size) {
+    // Smart auto-scroll when near bottom; otherwise show floating "↓ New output" pill.
+    val lastBlockOutputLen = blocks.lastOrNull()?.output?.length ?: 0
+    LaunchedEffect(visibleBlocks.size, lastBlockOutputLen) {
         if (visibleBlocks.isNotEmpty() && searchQuery.isBlank()) {
-            listState.animateScrollToItem(visibleBlocks.lastIndex)
+            if (isNearBottom) {
+                hasUnseenOutput = false
+                listState.animateScrollToItem(visibleBlocks.lastIndex)
+            } else {
+                hasUnseenOutput = true
+            }
         }
     }
+    LaunchedEffect(isNearBottom) {
+        if (isNearBottom) hasUnseenOutput = false
+    }
 
-    val lastOutput = visibleBlocks.lastOrNull()?.output.orEmpty()
+    val lastOutput = remember(visibleBlocks) {
+        AnsiParser.parse(visibleBlocks.lastOrNull()?.output.orEmpty()).text
+    }
     val detectedPrompt = remember(runningCommand, lastOutput) {
         if (runningCommand != null) PromptDetector.detect(lastOutput) else null
     }
@@ -311,16 +394,64 @@ fun KwuoScreen(
         Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
     }
 
-    fun shareText(text: String) {
+    fun shareText(text: String, title: String = "Share output") {
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, text)
         }
-        context.startActivity(Intent.createChooser(send, "Share output"))
+        context.startActivity(Intent.createChooser(send, title))
+    }
+
+    fun exportMarkdown() {
+        val tabTitle = sessions.firstOrNull { it.id == activeSessionId }?.title ?: "Kwuo Session"
+        val md = MarkdownExporter.exportSession(tabTitle, cwd, blocks)
+        shareText(md, "Export session as Markdown")
+    }
+
+    fun navigateHistory(older: Boolean) {
+        if (commandHistory.isEmpty()) return
+        if (older) {
+            if (historyCursor == -1) {
+                draftBeforeHistory = input
+                historyCursor = commandHistory.lastIndex
+            } else if (historyCursor > 0) {
+                historyCursor -= 1
+            }
+            input = commandHistory[historyCursor]
+        } else {
+            if (historyCursor == -1) return
+            if (historyCursor < commandHistory.lastIndex) {
+                historyCursor += 1
+                input = commandHistory[historyCursor]
+            } else {
+                historyCursor = -1
+                input = draftBeforeHistory
+            }
+        }
+    }
+
+    fun triggerTabComplete() {
+        if (runningCommand != null) {
+            onSendStdin("\t", echoOff)
+            return
+        }
+        val extraCmds = (DefaultCatalog.actions.mapNotNull {
+            it.command.trim().split(Regex("\\s+")).firstOrNull()
+        } + listOf(
+            "ls", "cd", "pwd", "cat", "echo", "grep", "find", "mkdir", "rm", "cp", "mv",
+            "git", "python", "python3", "node", "npm", "pkg", "apt", "ssh", "scp", "curl",
+            "wget", "tar", "chmod", "chown", "ps", "top", "htop", "vim", "nano", "less", "tmux",
+        )).distinct()
+        val res = TabCompleter.complete(input, cwd, extraCmds)
+        input = res.updatedInput
+        tabCandidates = if (res.candidates.size > 1) res.candidates else emptyList()
     }
 
     fun submitInput() {
         val raw = input
+        tabCandidates = emptyList()
+        historyCursor = -1
+        draftBeforeHistory = ""
         if (runningCommand != null) {
             onSendStdin(raw, echoOff)
             input = ""
@@ -416,6 +547,14 @@ fun KwuoScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (tab.runningCommand != null || tab.altScreenActive) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (tab.altScreenActive) palette.accent else palette.warning),
+                        )
+                    }
                     Text(
                         text = tab.title,
                         color = if (isActive) palette.textPrimary else palette.textMuted,
@@ -427,7 +566,9 @@ fun KwuoScreen(
                             text = "×",
                             color = palette.textMuted,
                             fontSize = 12.sp,
-                            modifier = Modifier.clickable { onCloseSession(tab.id) },
+                            modifier = Modifier
+                                .clickable { onCloseSession(tab.id) }
+                                .semantics { contentDescription = "Close ${tab.title}" },
                         )
                     }
                 }
@@ -612,30 +753,77 @@ fun KwuoScreen(
             }
         }
 
-        // Thread
-        LazyColumn(
-            state = listState,
+        // Thread with floating "↓ New output" pill when scrolled up
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(vertical = 10.dp),
+                .fillMaxWidth(),
         ) {
-            items(visibleBlocks, key = { it.id }) { block ->
-                CommandBlockItem(
-                    block = block,
-                    palette = palette,
-                    onCopy = { copyText(block.command, block.output.ifBlank { block.command }) },
-                    onRunAgain = { onRunCommand(block.command) },
-                    onEdit = {
-                        input = block.command
-                        mode = ComposerMode.CMD
-                    },
-                    onShare = { shareText("$ ${block.command}\n${block.output}") },
-                    onTogglePin = { onTogglePin(block.id) },
-                    onToggleCollapse = { onToggleCollapse(block.id) },
-                )
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(vertical = 10.dp),
+            ) {
+                itemsIndexed(visibleBlocks, key = { _, b -> b.id }) { idx, block ->
+                    val prevCwd = if (idx > 0) visibleBlocks[idx - 1].cwd else ""
+                    val showCwdDivider = block.cwd.isNotBlank() && block.cwd != prevCwd && idx > 0
+                    val plainOutput = remember(block.output) { AnsiParser.parse(block.output).text }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (showCwdDivider) {
+                            Text(
+                                text = "cwd · ${block.cwd}",
+                                color = palette.textMuted,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+                            )
+                        }
+                        CommandBlockItem(
+                            block = block,
+                            palette = palette,
+                            onCopy = { copyText(block.command, plainOutput.ifBlank { block.command }) },
+                            onRunAgain = { onRunCommand(block.command) },
+                            onEdit = {
+                                input = block.command
+                                mode = ComposerMode.CMD
+                            },
+                            onShare = { shareText("$ ${block.command}\n$plainOutput") },
+                            onOpenInTerminal = onOpenFullTerminal,
+                            onTogglePin = { onTogglePin(block.id) },
+                            onToggleCollapse = { onToggleCollapse(block.id) },
+                        )
+                    }
+                }
+            }
+
+            if (hasUnseenOutput && !isNearBottom) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.userBubble)
+                        .clickable {
+                            hasUnseenOutput = false
+                            if (visibleBlocks.isNotEmpty()) {
+                                scope.launch {
+                                    listState.animateScrollToItem(visibleBlocks.lastIndex)
+                                }
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .semantics { contentDescription = "Scroll to new output" },
+                ) {
+                    Text(
+                        text = "↓ New output",
+                        color = palette.userBubbleText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
 
@@ -721,7 +909,27 @@ fun KwuoScreen(
             }
         }
 
-        // Quick keys row
+        // Tab-completion candidate chips when multiple matches exist
+        if (tabCandidates.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                tabCandidates.forEach { candidate ->
+                    SmallPill(candidate, palette.accent, palette.surfaceAlt) {
+                        val lastSpace = input.lastIndexOf(' ')
+                        val prefix = if (lastSpace >= 0) input.substring(0, lastSpace + 1) else ""
+                        input = prefix + candidate
+                        tabCandidates = emptyList()
+                    }
+                }
+            }
+        }
+
+        // Quick keys row (with history ↑/↓ and smart Tab-complete trigger)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -737,12 +945,19 @@ fun KwuoScreen(
                     if (echoOff) palette.warning else palette.textMuted,
                     palette.surface,
                 ) { echoOff = !echoOff }
+            } else {
+                SmallPill("↑", palette.textPrimary, palette.surface) { navigateHistory(older = true) }
+                SmallPill("↓", palette.textPrimary, palette.surface) { navigateHistory(older = false) }
             }
-            listOf("Tab", "Esc", "|", "/", "~", "-la").forEach { key ->
+            SmallPill("Tab", palette.accent, palette.surface) { triggerTabComplete() }
+            listOf("Esc", "|", "/", "~", "-la").forEach { key ->
                 SmallPill(key, palette.textMuted, palette.surface) {
                     when (key) {
-                        "Tab" -> input += "\t"
-                        "Esc" -> input = ""
+                        "Esc" -> {
+                            input = ""
+                            tabCandidates = emptyList()
+                            historyCursor = -1
+                        }
                         else -> input += key
                     }
                 }
@@ -972,6 +1187,31 @@ fun KwuoScreen(
                         Switch(checked = smartMatchEnabled, onCheckedChange = onSmartMatchChange)
                     }
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-switch to Full Terminal", color = palette.textPrimary, fontSize = 14.sp)
+                            Text("Open Term automatically for full-screen TUIs", color = palette.textMuted, fontSize = 11.sp)
+                        }
+                        Switch(checked = autoAltScreenEnabled, onCheckedChange = onAutoAltScreenChange)
+                    }
+
+                    Text(
+                        text = "Export session as Markdown",
+                        color = palette.accent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                showSettings = false
+                                exportMarkdown()
+                            }
+                            .padding(vertical = 4.dp),
+                    )
+
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Userland bootstrap", color = palette.textPrimary, fontSize = 14.sp)
                         Text(
@@ -1101,6 +1341,7 @@ private fun CommandBlockItem(
     onRunAgain: () -> Unit,
     onEdit: () -> Unit,
     onShare: () -> Unit,
+    onOpenInTerminal: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleCollapse: () -> Unit,
 ) {
@@ -1113,6 +1354,15 @@ private fun CommandBlockItem(
         } else {
             block.output
         }
+    }
+    val annotatedOutput = remember(displayOutput, palette) {
+        AnsiCompose.toAnnotatedString(displayOutput, palette)
+    }
+    val exitExplanation = remember(block.exitCode, block.command) {
+        ExitCodeExplainer.explain(block.exitCode, block.command)
+    }
+    var showExplainer by remember(block.id, block.exitCode) {
+        mutableStateOf(block.exitCode in listOf(126, 127, 137, 139, 255))
     }
 
     Column(
@@ -1183,9 +1433,9 @@ private fun CommandBlockItem(
                     }
                 }
 
-                if (displayOutput.isNotEmpty()) {
+                if (annotatedOutput.text.isNotEmpty()) {
                     Text(
-                        text = displayOutput,
+                        text = annotatedOutput,
                         color = palette.textPrimary,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
@@ -1193,19 +1443,38 @@ private fun CommandBlockItem(
                     )
                 }
 
-                // Structured guidance cards
-                if (block.exitCode == 137) {
-                    Text(
-                        text = "Stopped by Android (signal 9). Enable Wake lock in Settings, or on Android 14+ turn on 'Disable child process restrictions' in Developer Options.",
-                        color = palette.warning,
-                        fontSize = 11.sp,
-                    )
-                } else if (block.exitCode == 127) {
-                    Text(
-                        text = "Command not found. Check spelling or install the package once the custom userland bootstrap is available.",
-                        color = palette.textMuted,
-                        fontSize = 11.sp,
-                    )
+                // Structured exit-code explainer card
+                if (showExplainer && exitExplanation != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (exitExplanation.code == 137) palette.warning.copy(alpha = 0.14f)
+                                else palette.surfaceAlt
+                            )
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Exit ${exitExplanation.code} · ${exitExplanation.title}",
+                            color = if (exitExplanation.code == 137) palette.warning else palette.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = exitExplanation.detail,
+                            color = palette.textMuted,
+                            fontSize = 11.sp,
+                        )
+                        exitExplanation.suggestion?.let { tip ->
+                            Text(
+                                text = tip,
+                                color = palette.accent,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
                 }
 
                 // Quiet action bar
@@ -1218,6 +1487,12 @@ private fun CommandBlockItem(
                         BlockAction("Run again", palette, onRunAgain)
                         BlockAction("Edit", palette, onEdit)
                         BlockAction("Share", palette, onShare)
+                        BlockAction("Term", palette, onOpenInTerminal)
+                        if (exitExplanation != null) {
+                            BlockAction(if (showExplainer) "Hide hint" else "Explain", palette) {
+                                showExplainer = !showExplainer
+                            }
+                        }
                         BlockAction(if (block.isPinned) "Unpin" else "Pin", palette, onTogglePin)
                     }
                 }
