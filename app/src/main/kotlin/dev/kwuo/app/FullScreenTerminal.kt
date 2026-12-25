@@ -69,8 +69,18 @@ fun FullScreenTerminal(
         }
     }
 
-    val session = remember {
+    val hasNativePty = remember {
         try {
+            System.loadLibrary("termux")
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    val session = remember(hasNativePty) {
+        if (!hasNativePty) null
+        else try {
             TerminalSession(shell, cwd, arrayOf(shell, "-l"), envArray, 2000, sessionClient)
         } catch (_: Throwable) {
             null
