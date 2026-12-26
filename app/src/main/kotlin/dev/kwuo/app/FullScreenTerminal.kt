@@ -7,6 +7,7 @@ import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,6 +15,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -29,6 +32,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.termux.terminal.TerminalColors
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
@@ -166,6 +171,33 @@ fun FullScreenTerminal(
                 maxLines = 1,
                 modifier = Modifier.weight(1f),
             )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.surfaceAlt)
+                    .clickable {
+                        val tv = terminalViewRef ?: return@clickable
+                        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                        val imeVisible = ViewCompat.getRootWindowInsets(tv)
+                            ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                        if (imeVisible) {
+                            imm.hideSoftInputFromWindow(tv.windowToken, 0)
+                        } else {
+                            tv.requestFocus()
+                            imm.showSoftInput(tv, InputMethodManager.SHOW_IMPLICIT)
+                        }
+                    }
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                    .semantics { contentDescription = "Toggle keyboard" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_keyboard),
+                    contentDescription = null,
+                    tint = palette.textPrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
