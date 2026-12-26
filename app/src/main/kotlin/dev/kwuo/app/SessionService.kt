@@ -418,11 +418,24 @@ class SessionService : Service() {
             }
         }
 
+        private var lastInterruptMs: Long = 0L
+
         fun interruptRunning() {
             val session = terminalSession
             if (session != null && session.isRunning) {
-                // Send Ctrl-C (ETX) to PTY line discipline first, preserving the persistent shell!
-                session.write(byteArrayOf(3), 0, 1)
+                val now = System.currentTimeMillis()
+                val cmdHead = runningCommand?.trim()?.split(Regex("\\s+"))?.firstOrNull()
+                if (cmdHead == "ssh" && now - lastInterruptMs < 3000L) {
+                    // SSH puts the PTY in raw mode, so Ctrl-C is forwarded remotely.
+                    // Send OpenSSH's escape sequence (~.) to disconnect while keeping the local shell alive.
+                    lastInterruptMs = 0L
+                    val escape = "\r~.\r".toByteArray(Charsets.US_ASCII)
+                    session.write(escape, 0, escape.size)
+                } else {
+                    lastInterruptMs = now
+                    // Send Ctrl-C (ETX) to PTY line discipline first, preserving the persistent shell.
+                    session.write(byteArrayOf(3), 0, 1)
+                }
                 return
             }
             fallbackProcess?.destroy()

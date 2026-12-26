@@ -12,6 +12,7 @@ import java.util.zip.ZipInputStream
 class BootstrapManager(private val context: Context) {
 
     val prefixDir: File = File(context.filesDir, "usr")
+    val homeDir: File = File(context.filesDir, "home")
     val binDir: File = File(prefixDir, "bin")
     val libDir: File = File(prefixDir, "lib")
     val tmpDir: File = File(prefixDir, "tmp")
@@ -132,6 +133,7 @@ class BootstrapManager(private val context: Context) {
      * Ensures runtime directories expected by apt and dpkg exist under $PREFIX.
      */
     private fun ensureRuntimeDirs() {
+        homeDir.mkdirs()
         tmpDir.mkdirs()
         File(prefixDir, "etc/apt/apt.conf.d").mkdirs()
         File(prefixDir, "etc/apt/preferences.d").mkdirs()
