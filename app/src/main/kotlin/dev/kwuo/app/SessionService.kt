@@ -210,10 +210,12 @@ class SessionService : Service() {
             var stateChanged = false
             var markSeen = false
 
+            val inAltScreen = altScreenActive || (terminalSession?.emulator?.isAlternateBufferActive == true)
             for (event in events) {
                 when (event) {
                     is MarkSplitter.Event.Output -> {
                         passthrough.write(event.bytes)
+                        if (inAltScreen) continue
                         if (useMarkProtocol) {
                             assembler.onEvent(event)
                             if (assembler.state == BlockAssembler.State.RUNNING) {
