@@ -19,7 +19,6 @@ Name clearance, licence, application ID, signing keys, developer verification, A
 | core/MarkSplitter.kt | Draft, never compiled |
 | data/catalog.json, data/risk_cases.json | Seed data, commands not device-tested |
 | res/ | Adaptive icon, not rendered |
-| design/kwuo.html | Look and interaction only; logic is simulated, do not port |
 
 ## One proposed change to SPEC §8.1
 Split marks out of the byte stream *before* the emulator (MarkSplitter) instead of patching it. Verify ordering and full-screen behaviour in the first spike.

@@ -1,2 +1,49 @@
-# kwuo
-a mobile terminal app that reads like a chat
+<p align="center">
+  <img src="design/kwuo-logo.svg" alt="Kwuo" width="260" />
+</p>
+
+<p align="center">
+  An Android terminal that reads like a chat — real PTY, real shell, zero loss of function.
+</p>
+
+---
+
+## Features
+
+- **Chat-style command blocks** — Persistent `TerminalSession` blocks rendered in Jetpack Compose with full ANSI 256/TrueColor SGR support.
+- **Full-screen terminal** — Seamless switch into raw TUI/alt-screen mode powered by the Apache 2.0 Termux `terminal-emulator` and `terminal-view` modules.
+- **Ask mode & action catalog** — Offline keyword search over 55 curated Android terminal actions with shell-quoted blanks and a risk checker before anything runs.
+- **Opt-in Smart Match** — Optional Modal + TypeSafe Jev proxy (`match-proxy/`) that picks only a valid catalog ID (never invents or executes shell commands). Off until the user explicitly consents, with a 2-second timeout, secret-pattern guard, no-reorder touch protection, and persistent per-IP/per-install/global rate limits.
+- **Custom aarch64 bootstrap** — HTTPS-verified `bash`, `apt`, and `pkg` environment with automatic size and redirect limits.
+- **Power-user essentials** — Multi-line composer, quick keys row, swipe reply, pins, Room/FTS4 history search, Bin (safe trash), and Markdown export.
+
+## Project Structure
+
+| Module / Path | Purpose |
+|---|---|
+| `app/` | Android app (Kotlin + Jetpack Compose UI, `SessionService`, `BootstrapManager`) |
+| `core-catalog/` | Action catalog (`DefaultCatalog`), `KeywordSearch`, `ShellQuoter`, and `SmartMatchClient` |
+| `core-session/` | `MarkSplitter`, `AnsiParser`, `RiskChecker`, `CommandBlock`, `PromptDetector`, and Markdown export |
+| `core-exec/` | PTY execution layer |
+| `core-terminal/` | Vendored Apache 2.0 `terminal-emulator` and `terminal-view` |
+| `data/` | Seed `catalog.json` (55 actions) and `risk_cases.json` |
+| `match-proxy/` | Optional Modal + TypeSafe Jev Smart Match proxy (`modal_app.py`) and local Node fallback (`server.mjs`) |
+| `shell/` | `kwuo.bash` shell integration (OSC 133/7777 marks) |
+
+## Design Principles
+
+- **Real shell, real PTY** — Nothing runs without user action.
+- **Safe by default** — Every blank filled into a catalog command is shell-quoted; Smart Match can only choose catalog IDs.
+- **Privacy first** — No secrets in the repo or APK, `allowBackup="false"`, and Smart Match stays off until explicit consent.
+
+## Build & Run
+
+```bash
+./gradlew assembleDebug
+```
+
+See [TASKS.md](TASKS.md) for project status and [match-proxy/README.md](match-proxy/README.md) for deploying the optional Smart Match proxy.
+
+## License
+
+See [LICENSE](LICENSE) and [NOTICE](NOTICE). `terminal-emulator` and `terminal-view` are Apache 2.0.
