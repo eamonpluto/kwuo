@@ -6,7 +6,27 @@
   An Android terminal that reads like a chat — real PTY, real shell, zero loss of function.
 </p>
 
+<p align="center">
+  <img src="https://img.shields.io/badge/Platform-Android-3DDC84?logo=android&logoColor=white" alt="Platform: Android" />
+  <img src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin + Jetpack Compose" />
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/eamonpluto/kwuo" alt="License" /></a>
+  <a href="https://github.com/eamonpluto/kwuo/releases"><img src="https://img.shields.io/github/v/release/eamonpluto/kwuo?include_prereleases" alt="Latest Release" /></a>
+</p>
+
 ---
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/screenshot-1.jpg" width="30%" alt="Kwuo screenshot 1" />
+  <img src="docs/screenshots/screenshot-2.jpg" width="30%" alt="Kwuo screenshot 2" />
+  <img src="docs/screenshots/screenshot-3.jpg" width="30%" alt="Kwuo screenshot 3" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/screenshot-4.jpg" width="30%" alt="Kwuo screenshot 4" />
+  <img src="docs/screenshots/screenshot-5.jpg" width="30%" alt="Kwuo screenshot 5" />
+  <img src="docs/screenshots/screenshot-6.jpg" width="30%" alt="Kwuo screenshot 6" />
+</p>
 
 ## Features
 
