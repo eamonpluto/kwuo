@@ -152,10 +152,25 @@ class KwuoPrefs(context: Context) {
         prefs.edit().putString("theme", id.name).apply()
     }
 
-    fun isSmartMatchEnabled(): Boolean = prefs.getBoolean("smart_match", false)
+    fun hasSmartMatchConsent(): Boolean = prefs.getBoolean("smart_match_consent", false)
+
+    fun setSmartMatchConsent(consented: Boolean) {
+        prefs.edit().putBoolean("smart_match_consent", consented).apply()
+    }
+
+    fun isSmartMatchEnabled(): Boolean =
+        prefs.getBoolean("smart_match", false) && hasSmartMatchConsent()
 
     fun setSmartMatchEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("smart_match", enabled).apply()
+        prefs.edit().putBoolean("smart_match", enabled && hasSmartMatchConsent()).apply()
+    }
+
+    fun getOrCreateInstallId(): String {
+        val existing = prefs.getString("smart_match_install_id", null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = java.util.UUID.randomUUID().toString()
+        prefs.edit().putString("smart_match_install_id", created).apply()
+        return created
     }
 
     fun getTerminalFontSizeSp(): Float = prefs.getFloat("terminal_font_size_sp", 13f).coerceIn(8f, 32f)

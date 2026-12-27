@@ -73,6 +73,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -108,9 +109,41 @@ class MainActivity : ComponentActivity() {
         setContent {
             var themeId by remember { mutableStateOf(prefs.getTheme()) }
             var smartMatch by remember { mutableStateOf(prefs.isSmartMatchEnabled()) }
+            var showSmartMatchConsent by remember { mutableStateOf(false) }
             var autoAltScreen by remember { mutableStateOf(prefs.isAutoAltScreenEnabled()) }
             var manualFullScreen by remember { mutableStateOf(false) }
             val palette = KwuoThemes.byId(themeId)
+
+            if (showSmartMatchConsent) {
+                AlertDialog(
+                    onDismissRequest = { showSmartMatchConsent = false },
+                    title = { Text("Enable Smart match?") },
+                    text = {
+                        Text(
+                            "When Smart match is on, the words you type in Ask mode are sent to " +
+                                "our server and TypeSafe (Jev) to pick a matching catalog action. " +
+                                "Nothing runs automatically.",
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                prefs.setSmartMatchConsent(true)
+                                prefs.setSmartMatchEnabled(true)
+                                smartMatch = true
+                                showSmartMatchConsent = false
+                            },
+                        ) {
+                            Text("Enable")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showSmartMatchConsent = false }) {
+                            Text("Cancel")
+                        }
+                    },
+                )
+            }
 
             MaterialTheme(colorScheme = KwuoThemes.toColorScheme(palette)) {
                 val svc = sessionService
@@ -169,9 +202,13 @@ class MainActivity : ComponentActivity() {
                             themeId = it
                             prefs.setTheme(it)
                         },
-                        onSmartMatchChange = {
-                            smartMatch = it
-                            prefs.setSmartMatchEnabled(it)
+                        onSmartMatchChange = { enabled ->
+                            if (enabled && !prefs.hasSmartMatchConsent()) {
+                                showSmartMatchConsent = true
+                            } else {
+                                smartMatch = enabled
+                                prefs.setSmartMatchEnabled(enabled)
+                            }
                         },
                         onAutoAltScreenChange = {
                             autoAltScreen = it
@@ -508,8 +545,12 @@ fun KwuoScreen(
         }
     }
 
-    val smartMatchClient = remember { SmartMatchClient() }
+    val appContext = LocalContext.current
+    val smartMatchClient = remember(appContext) {
+        SmartMatchClient(installId = KwuoPrefs(appContext).getOrCreateInstallId())
+    }
     var smartMatchAction by remember { mutableStateOf<CatalogAction?>(null) }
+    var userTouchedSuggestions by remember(input) { mutableStateOf(false) }
 
     LaunchedEffect(input, mode, runningCommand, smartMatchEnabled) {
         if (!smartMatchEnabled || runningCommand != null || mode != ComposerMode.ASK || input.isBlank()) {
@@ -518,10 +559,14 @@ fun KwuoScreen(
         }
         smartMatchAction = null
         delay(350)
-        val matched = withContext(Dispatchers.IO) {
-            smartMatchClient.match(input, DefaultCatalog.actions)
+        val matched = withTimeoutOrNull(2_000L) {
+            withContext(Dispatchers.IO) {
+                smartMatchClient.match(input, DefaultCatalog.actions)
+            }
         }
-        smartMatchAction = matched
+        if (!userTouchedSuggestions) {
+            smartMatchAction = matched
+        }
     }
 
     val catalogMatches: List<CatalogAction> = remember(input, mode, runningCommand, smartMatchAction) {
@@ -1011,17 +1056,24 @@ fun KwuoScreen(
             }
         }
 
-        // Offline Ask-mode catalog suggestions
+        // Ask-mode catalog suggestions (keyword results shown immediately; Smart Match never reorders once touched)
         if (catalogMatches.isNotEmpty()) {
+            val suggestionScrollState = rememberScrollState()
+            LaunchedEffect(suggestionScrollState.isScrollInProgress) {
+                if (suggestionScrollState.isScrollInProgress) {
+                    userTouchedSuggestions = true
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
+                    .horizontalScroll(suggestionScrollState)
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 catalogMatches.forEach { action ->
                     SmallPill(action.label, palette.textPrimary, palette.surfaceAlt) {
+                        userTouchedSuggestions = true
                         input = action.command
                         mode = ComposerMode.CMD
                     }

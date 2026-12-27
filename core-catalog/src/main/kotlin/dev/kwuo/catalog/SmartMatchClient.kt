@@ -10,15 +10,17 @@ import java.net.URL
  *   - No API keys in the client; talks only to the configured proxy endpoint.
  *   - Strictly validates that the returned ID exists in the supplied [actions] list.
  *   - Never invents or executes raw shell commands.
+ *   - Enforces a 2-second read timeout so keyword results remain responsive.
  */
 class SmartMatchClient(
     private val endpointUrl: String = DEFAULT_ENDPOINT_URL,
-    private val connectTimeoutMs: Int = 3_000,
-    private val readTimeoutMs: Int = 5_000,
+    private val connectTimeoutMs: Int = 1_000,
+    private val readTimeoutMs: Int = 2_000,
+    private val installId: String? = null,
 ) {
     /**
      * Queries the Smart Match proxy for [query] against [actions].
-     * Returns the matching [CatalogAction], or null on no match / network failure / invalid ID.
+     * Returns the matching [CatalogAction], or null on no match / network failure / timeout / invalid ID.
      */
     fun match(query: String, actions: List<CatalogAction>): CatalogAction? {
         val trimmed = query.trim()
@@ -35,6 +37,9 @@ class SmartMatchClient(
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")
+                if (!installId.isNullOrBlank()) {
+                    setRequestProperty("X-Kwuo-Install-Id", installId)
+                }
             }
             conn.outputStream.use { out ->
                 out.write(payload.toByteArray(Charsets.UTF_8))
