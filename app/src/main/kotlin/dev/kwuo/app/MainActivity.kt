@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import dev.kwuo.catalog.CatalogAction
 import dev.kwuo.catalog.DefaultCatalog
 import dev.kwuo.catalog.KeywordSearch
+import dev.kwuo.catalog.SmartMatchClient
 import dev.kwuo.session.AnsiParser
 import dev.kwuo.session.BlockStatus
 import dev.kwuo.session.CommandBlock
@@ -68,7 +69,10 @@ import dev.kwuo.session.PromptDetector
 import dev.kwuo.session.RiskAssessment
 import dev.kwuo.session.RiskChecker
 import dev.kwuo.session.TabCompleter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -504,9 +508,31 @@ fun KwuoScreen(
         }
     }
 
-    val catalogMatches: List<CatalogAction> = remember(input, mode, runningCommand) {
+    val smartMatchClient = remember { SmartMatchClient() }
+    var smartMatchAction by remember { mutableStateOf<CatalogAction?>(null) }
+
+    LaunchedEffect(input, mode, runningCommand, smartMatchEnabled) {
+        if (!smartMatchEnabled || runningCommand != null || mode != ComposerMode.ASK || input.isBlank()) {
+            smartMatchAction = null
+            return@LaunchedEffect
+        }
+        smartMatchAction = null
+        delay(350)
+        val matched = withContext(Dispatchers.IO) {
+            smartMatchClient.match(input, DefaultCatalog.actions)
+        }
+        smartMatchAction = matched
+    }
+
+    val catalogMatches: List<CatalogAction> = remember(input, mode, runningCommand, smartMatchAction) {
         if (runningCommand == null && mode == ComposerMode.ASK && input.isNotBlank()) {
-            KeywordSearch.search(input, DefaultCatalog.actions, limit = 4)
+            val offline = KeywordSearch.search(input, DefaultCatalog.actions, limit = 4)
+            val smart = smartMatchAction
+            if (smart != null) {
+                (listOf(smart) + offline.filterNot { it.id == smart.id }).take(4)
+            } else {
+                offline
+            }
         } else {
             emptyList()
         }
