@@ -69,7 +69,6 @@ import dev.kwuo.session.PromptDetector
 import dev.kwuo.session.RiskAssessment
 import dev.kwuo.session.RiskChecker
 import dev.kwuo.session.TabCompleter
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
