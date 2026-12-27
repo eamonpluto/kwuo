@@ -1,0 +1,44 @@
+Categories:
+  - System
+  - Development
+License: Unknown # TODO: confirm license before submitting to F-Droid (must match LICENSE)
+AuthorName: eamonpluto
+SourceCode: https://github.com/eamonpluto/kwuo
+IssueTracker: https://github.com/eamonpluto/kwuo/issues
+Changelog: https://github.com/eamonpluto/kwuo/releases
+
+AutoName: Kwuo
+Summary: Mobile terminal app that reads like a chat
+
+Description: |
+  Kwuo is an Android terminal that reads like a chat — real PTY, real shell,
+  zero loss of function. Built with Kotlin and Jetpack Compose, it uses the
+  Apache 2.0 Termux terminal-emulator and terminal-view modules.
+
+  * Chat-style command blocks with ANSI 256/TrueColor SGR support
+  * Full-screen TUI/alt-screen terminal mode
+  * Offline keyword search over 55 curated actions with shell-quoted blanks
+  * Risk checker before running commands
+  * Optional opt-in Smart Match proxy (off until explicit consent)
+  * Custom aarch64 bootstrap with bash, apt, and pkg
+
+AntiFeatures:
+  NonFreeNet:
+    en-US: Optional opt-in Smart Match sends Ask-mode queries to a remote proxy and TypeSafe AI (Jev) only after explicit user consent. Off by default.
+
+RepoType: git
+Repo: https://github.com/eamonpluto/kwuo.git
+
+Builds:
+  - versionName: 0.1.0 # TODO: update to first v* release tag
+    versionCode: 1     # TODO: match app/build.gradle.kts versionCode
+    commit: v0.1.0     # TODO: replace with exact release tag or commit SHA
+    subdir: app
+    gradle:
+      - yes
+    ndk: 28.2.13676358
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+$
+CurrentVersion: 0.1.0
+CurrentVersionCode: 1

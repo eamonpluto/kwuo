@@ -7,7 +7,7 @@ on:
       - "v*"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -92,13 +92,38 @@ jobs:
           fi
           rm -rf "$CHECK_DIR"
 
+      - name: Verify APK signature (if signed)
+        if: steps.keystore.outputs.configured == 'true'
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          echo "Using $APKSIGNER"
+          "$APKSIGNER" verify --print-certs "$APK"
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd app/build/outputs/apk/release
+          sha256sum *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Remove temporary keystore
         if: always() && steps.keystore.outputs.configured == 'true'
         run: rm -f "${RUNNER_TEMP}/kwuo-release.jks"
 
-      - name: Upload APK artifact
+      - name: Upload APK and checksum artifacts
         uses: actions/upload-artifact@v4
         with:
           name: kwuo-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/SHA256SUMS.txt
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/SHA256SUMS.txt
+          generate_release_notes: true
