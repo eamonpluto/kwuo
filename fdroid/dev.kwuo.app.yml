@@ -1,7 +1,7 @@
 Categories:
   - System
   - Development
-License: Unknown # TODO: confirm license before submitting to F-Droid (must match LICENSE)
+License: Apache-2.0
 AuthorName: eamonpluto
 SourceCode: https://github.com/eamonpluto/kwuo
 IssueTracker: https://github.com/eamonpluto/kwuo/issues
@@ -30,9 +30,9 @@ RepoType: git
 Repo: https://github.com/eamonpluto/kwuo.git
 
 Builds:
-  - versionName: 0.1.0 # TODO: update to first v* release tag
-    versionCode: 1     # TODO: match app/build.gradle.kts versionCode
-    commit: v0.1.0     # TODO: replace with exact release tag or commit SHA
+  - versionName: 0.1.0
+    versionCode: 1
+    commit: v0.1.0
     subdir: app
     gradle:
       - yes
