@@ -24,5 +24,5 @@
 | 13 | Braille & Powerline font coverage + CI glyph check | §2 | Open | Spinners & Powerline prompts render without tofu; `NOTICE` updated |
 | 14 | Power-user customization (configurable extra keys, fonts, shell defaults) | §3 | Open | Custom extra keys persist as JSON with reset |
 | 15 | Security, privacy, backup, SAF, accessibility & diagnostics | §5 | Open | `FLAG_SECURE`, manifest/secret-leak audit, TalkBack pass |
-| 16 | Smart match proxy (opt-in) | — | Open (needs API key / eval) | Beats keyword search on 100 requests, else drop |
+| 16 | Smart match proxy (opt-in) | — | Done (Jev 98% vs KW 49%) | Deployed on Modal, wired in Android, 55-action catalog |
 | 17 | Signed public releases & distribution | §4 | Open (human-owned: keystore, licence, dev verification) | Signed APK verified with `apksigner verify` + `SHA256SUMS.txt` |

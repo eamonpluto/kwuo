@@ -1,16 +1,11 @@
 {
- "version": 1,
+ "version": 2,
  "actions": [
   {
    "id": "list",
    "label": "Show my files",
    "command": "ls -la",
-   "keywords": [
-    "show",
-    "list",
-    "files",
-    "folder"
-   ],
+   "keywords": ["show", "list", "files", "folder", "ls", "dir", "hidden"],
    "risk": "safe",
    "packages": []
   },
@@ -18,11 +13,7 @@
    "id": "where",
    "label": "Where am I?",
    "command": "pwd",
-   "keywords": [
-    "where",
-    "location",
-    "folder"
-   ],
+   "keywords": ["where", "location", "folder", "pwd", "directory", "path", "current"],
    "risk": "safe",
    "packages": []
   },
@@ -30,11 +21,31 @@
    "id": "open",
    "label": "Open a folder",
    "command": "cd {dir}",
-   "keywords": [
-    "open",
-    "go",
-    "folder"
-   ],
+   "keywords": ["open", "go", "folder", "cd", "directory", "enter", "navigate"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "up",
+   "label": "Go back one folder",
+   "command": "cd ..",
+   "keywords": ["back", "up", "parent", "folder", "previous"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "home",
+   "label": "Go to home folder",
+   "command": "cd ~",
+   "keywords": ["home", "root", "folder", "cd"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "tree",
+   "label": "Show folder structure as a tree",
+   "command": "find . -maxdepth 3 -print",
+   "keywords": ["tree", "structure", "layout", "folders", "subfolders"],
    "risk": "safe",
    "packages": []
   },
@@ -42,11 +53,31 @@
    "id": "read",
    "label": "Read a file",
    "command": "cat {file}",
-   "keywords": [
-    "read",
-    "view",
-    "show"
-   ],
+   "keywords": ["read", "view", "show", "cat", "contents", "print"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "head",
+   "label": "Show first lines of a file",
+   "command": "head -n 20 -- {file}",
+   "keywords": ["head", "first", "top", "start", "lines", "preview"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "tail",
+   "label": "Show last lines of a file",
+   "command": "tail -n 20 -- {file}",
+   "keywords": ["tail", "last", "bottom", "end", "lines", "log"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "count",
+   "label": "Count lines and words in a file",
+   "command": "wc -lwc -- {file}",
+   "keywords": ["count", "lines", "words", "chars", "length", "wc"],
    "risk": "safe",
    "packages": []
   },
@@ -54,11 +85,7 @@
    "id": "edit",
    "label": "Edit a file",
    "command": "nano {file}",
-   "keywords": [
-    "edit",
-    "write",
-    "change"
-   ],
+   "keywords": ["edit", "write", "change", "modify", "nano", "editor"],
    "risk": "safe",
    "packages": []
   },
@@ -66,72 +93,103 @@
    "id": "newfile",
    "label": "Make a new file",
    "command": "touch {name}",
-   "keywords": [
-    "new",
-    "create",
-    "file"
-   ],
+   "keywords": ["new", "create", "file", "touch", "blank", "empty"],
    "risk": "safe",
    "packages": []
   },
   {
    "id": "newdir",
    "label": "Make a new folder",
-   "command": "mkdir {name}",
-   "keywords": [
-    "new",
-    "create",
-    "folder"
-   ],
+   "command": "mkdir -p -- {name}",
+   "keywords": ["new", "create", "folder", "directory", "mkdir", "subfolder"],
    "risk": "safe",
    "packages": []
   },
   {
    "id": "copy",
-   "label": "Copy something",
+   "label": "Copy a file or folder",
    "command": "cp -ri -- {path} {dest}",
-   "keywords": [
-    "copy",
-    "duplicate"
-   ],
+   "keywords": ["copy", "duplicate", "clone", "cp", "backup"],
    "risk": "caution",
    "packages": []
   },
   {
    "id": "move",
-   "label": "Move or rename",
+   "label": "Move or rename a file or folder",
    "command": "mv -i -- {path} {dest}",
-   "keywords": [
-    "move",
-    "rename"
-   ],
+   "keywords": ["move", "rename", "relocate", "mv"],
    "risk": "caution",
    "packages": []
   },
   {
    "id": "bin",
-   "label": "Move to Bin",
+   "label": "Delete / move to Bin (trash)",
    "command": "mkdir -p ~/.kwuo/bin && mv --backup=numbered -- {path} ~/.kwuo/bin/",
-   "keywords": [
-    "delete",
-    "remove",
-    "trash",
-    "clean"
-   ],
+   "keywords": ["delete", "remove", "trash", "bin", "clean", "discard", "rm"],
    "risk": "caution",
+   "packages": []
+  },
+  {
+   "id": "diff",
+   "label": "Compare two files",
+   "command": "diff -u -- {file1} {file2}",
+   "keywords": ["diff", "compare", "difference", "changes", "files"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "chmod_exec",
+   "label": "Make a script runnable",
+   "command": "chmod +x -- {file}",
+   "keywords": ["executable", "runnable", "chmod", "permission", "script"],
+   "risk": "caution",
+   "packages": []
+  },
+  {
+   "id": "zip",
+   "label": "Compress files into a zip",
+   "command": "zip -r -- {archive} {target}",
+   "keywords": ["zip", "compress", "archive", "pack", "bundle"],
+   "risk": "safe",
+   "packages": ["zip"]
+  },
+  {
+   "id": "unzip",
+   "label": "Extract a zip archive",
+   "command": "unzip -- {file}",
+   "keywords": ["unzip", "extract", "unpack", "decompress", "zip"],
+   "risk": "safe",
+   "packages": ["unzip"]
+  },
+  {
+   "id": "untar",
+   "label": "Extract a tar.gz archive",
+   "command": "tar -xzf -- {file}",
+   "keywords": ["tar", "untar", "extract", "gzip", "tgz", "archive"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "tar_create",
+   "label": "Create a tar.gz backup archive",
+   "command": "tar -czf -- {archive} {target}",
+   "keywords": ["tar", "compress", "backup", "archive", "gzip"],
+   "risk": "safe",
    "packages": []
   },
   {
    "id": "big",
    "label": "What is using space?",
    "command": "du -ah . | sort -rh | head -n 15",
-   "keywords": [
-    "space",
-    "big",
-    "large",
-    "storage",
-    "full"
-   ],
+   "keywords": ["space", "big", "large", "largest", "usage", "du", "heavy"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "disk_free",
+   "label": "Show free disk space",
+   "command": "df -h",
+   "keywords": ["disk", "free", "storage", "space", "df", "left", "available"],
    "risk": "safe",
    "packages": []
   },
@@ -139,11 +197,7 @@
    "id": "find",
    "label": "Find a file by name",
    "command": "find . -iname {pattern}",
-   "keywords": [
-    "find",
-    "search",
-    "where"
-   ],
+   "keywords": ["find", "search", "locate", "name", "filename", "missing"],
    "risk": "safe",
    "packages": []
   },
@@ -151,23 +205,135 @@
    "id": "text",
    "label": "Search inside files",
    "command": "grep -rn -- {text} .",
-   "keywords": [
-    "search",
-    "word",
-    "text",
-    "inside"
-   ],
+   "keywords": ["search", "word", "text", "inside", "grep", "contains", "phrase"],
    "risk": "safe",
    "packages": []
+  },
+  {
+   "id": "history",
+   "label": "Show recent commands",
+   "command": "history | tail -n 30",
+   "keywords": ["history", "recent", "previous", "commands", "past"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "clear",
+   "label": "Clear the screen",
+   "command": "clear",
+   "keywords": ["clear", "clean", "screen", "reset", "cls"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "date",
+   "label": "Show current date and time",
+   "command": "date",
+   "keywords": ["date", "time", "clock", "today", "now"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "uptime",
+   "label": "Show how long device has been on",
+   "command": "uptime",
+   "keywords": ["uptime", "boot", "running", "load", "system"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "memory",
+   "label": "Check memory (RAM) usage",
+   "command": "free -h",
+   "keywords": ["memory", "ram", "free", "usage", "mem"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "sysinfo",
+   "label": "Show system and kernel info",
+   "command": "uname -a",
+   "keywords": ["system", "kernel", "os", "arch", "uname", "info", "version"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "env",
+   "label": "Show environment variables",
+   "command": "env | sort",
+   "keywords": ["env", "environment", "variables", "path", "config"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "whoami",
+   "label": "Show current user",
+   "command": "whoami",
+   "keywords": ["user", "whoami", "username", "account", "id"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "ps",
+   "label": "List running processes",
+   "command": "ps aux",
+   "keywords": ["process", "processes", "running", "ps", "tasks", "apps"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "kill_pid",
+   "label": "Stop a running process by PID",
+   "command": "kill {pid}",
+   "keywords": ["kill", "stop", "terminate", "end", "process", "pid"],
+   "risk": "caution",
+   "packages": []
+  },
+  {
+   "id": "ip",
+   "label": "Show my IP address",
+   "command": "ip addr show || ifconfig",
+   "keywords": ["ip", "address", "network", "wifi", "ifconfig", "lan"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "ping",
+   "label": "Test internet connection (ping)",
+   "command": "ping -c 4 -- {host}",
+   "keywords": ["ping", "internet", "connection", "network", "latency", "online"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "download",
+   "label": "Download a file from a URL",
+   "command": "curl -LO -- {url}",
+   "keywords": ["download", "link", "get", "fetch", "curl", "url", "web"],
+   "risk": "caution",
+   "packages": []
+  },
+  {
+   "id": "curl_headers",
+   "label": "Inspect HTTP headers of a URL",
+   "command": "curl -I -- {url}",
+   "keywords": ["http", "headers", "status", "curl", "url", "check"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "ssh",
+   "label": "Connect to a remote server (SSH)",
+   "command": "ssh {target}",
+   "keywords": ["ssh", "remote", "server", "connect", "login"],
+   "risk": "caution",
+   "packages": ["openssh"]
   },
   {
    "id": "python",
    "label": "Install Python",
    "command": "pkg install python",
-   "keywords": [
-    "install",
-    "python"
-   ],
+   "keywords": ["install", "python", "setup", "runtime"],
    "risk": "caution",
    "packages": []
   },
@@ -175,52 +341,105 @@
    "id": "run",
    "label": "Run a Python file",
    "command": "python {file}",
-   "keywords": [
-    "run",
-    "start",
-    "python"
-   ],
+   "keywords": ["run", "start", "execute", "python", "script", "py"],
    "risk": "caution",
-   "packages": [
-    "python"
-   ]
+   "packages": ["python"]
+  },
+  {
+   "id": "pip_install",
+   "label": "Install a Python package (pip)",
+   "command": "pip install -- {package}",
+   "keywords": ["pip", "install", "python", "package", "library", "module"],
+   "risk": "caution",
+   "packages": ["python"]
   },
   {
    "id": "serve",
    "label": "Share this folder as a website",
    "command": "python -m http.server 8000 --bind 127.0.0.1",
-   "keywords": [
-    "server",
-    "website",
-    "serve"
-   ],
+   "keywords": ["server", "website", "serve", "http", "host", "local", "preview"],
    "risk": "caution",
-   "packages": [
-    "python"
-   ]
+   "packages": ["python"]
   },
   {
-   "id": "download",
-   "label": "Download from a link",
-   "command": "curl -LO -- {url}",
-   "keywords": [
-    "download",
-    "link",
-    "get"
-   ],
+   "id": "git_status",
+   "label": "Check git status",
+   "command": "git status",
+   "keywords": ["git", "status", "changes", "modified", "repo"],
+   "risk": "safe",
+   "packages": ["git"]
+  },
+  {
+   "id": "git_log",
+   "label": "Show recent git commits",
+   "command": "git log --oneline -n 15",
+   "keywords": ["git", "log", "commits", "history", "repo"],
+   "risk": "safe",
+   "packages": ["git"]
+  },
+  {
+   "id": "git_clone",
+   "label": "Clone a git repository",
+   "command": "git clone -- {url}",
+   "keywords": ["git", "clone", "repo", "repository", "download", "github"],
    "risk": "caution",
+   "packages": ["git"]
+  },
+  {
+   "id": "git_pull",
+   "label": "Pull latest git changes",
+   "command": "git pull",
+   "keywords": ["git", "pull", "sync", "fetch", "update", "repo"],
+   "risk": "caution",
+   "packages": ["git"]
+  },
+  {
+   "id": "pkg_install",
+   "label": "Install a package or tool",
+   "command": "pkg install -- {package}",
+   "keywords": ["install", "pkg", "apt", "package", "tool", "app"],
+   "risk": "caution",
+   "packages": []
+  },
+  {
+   "id": "pkg_search",
+   "label": "Search for a package to install",
+   "command": "pkg search -- {query}",
+   "keywords": ["search", "find", "pkg", "apt", "package", "tool"],
+   "risk": "safe",
    "packages": []
   },
   {
    "id": "update",
-   "label": "Update my tools",
+   "label": "Update my tools and packages",
    "command": "pkg upgrade",
-   "keywords": [
-    "update",
-    "upgrade"
-   ],
+   "keywords": ["update", "upgrade", "pkg", "apt", "tools", "packages"],
    "risk": "caution",
    "packages": []
+  },
+  {
+   "id": "storage_setup",
+   "label": "Grant access to phone storage",
+   "command": "termux-setup-storage",
+   "keywords": ["storage", "permission", "phone", "sdcard", "downloads", "access"],
+   "risk": "caution",
+   "packages": []
+  },
+  {
+   "id": "sha256",
+   "label": "Calculate SHA-256 checksum of a file",
+   "command": "sha256sum -- {file}",
+   "keywords": ["sha256", "hash", "checksum", "verify", "digest"],
+   "risk": "safe",
+   "packages": []
+  },
+  {
+   "id": "json_pretty",
+   "label": "Format and pretty-print a JSON file",
+   "command": "python -m json.tool -- {file}",
+   "keywords": ["json", "format", "pretty", "lint", "validate"],
+   "risk": "safe",
+   "packages": ["python"]
   }
  ]
 }
