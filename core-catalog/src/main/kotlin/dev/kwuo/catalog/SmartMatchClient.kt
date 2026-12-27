@@ -24,7 +24,7 @@ class SmartMatchClient(
      */
     fun match(query: String, actions: List<CatalogAction>): CatalogAction? {
         val trimmed = query.trim()
-        if (trimmed.isEmpty() || actions.isEmpty()) return null
+        if (trimmed.isEmpty() || actions.isEmpty() || looksLikeSecret(trimmed)) return null
 
         val allowed = actions.associateBy { it.id }
         val payload = buildRequestJson(trimmed, actions)
@@ -48,7 +48,17 @@ class SmartMatchClient(
                 conn.disconnect()
                 return null
             }
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val body = conn.inputStream.use { input ->
+                val buf = ByteArray(MAX_RESPONSE_BYTES + 1)
+                var total = 0
+                while (total < buf.size) {
+                    val n = input.read(buf, total, buf.size - total)
+                    if (n <= 0) break
+                    total += n
+                }
+                if (total > MAX_RESPONSE_BYTES) return null
+                String(buf, 0, total, Charsets.UTF_8)
+            }
             conn.disconnect()
             val id = parseIdFromJson(body) ?: return null
             allowed[id]
@@ -56,6 +66,8 @@ class SmartMatchClient(
             null
         }
     }
+
+    internal fun looksLikeSecret(query: String): Boolean = SECRET_PATTERNS.any { it.containsMatchIn(query) }
 
     internal fun buildRequestJson(query: String, actions: List<CatalogAction>): String {
         val catalogEntries = actions.joinToString(",") { action ->
@@ -95,5 +107,14 @@ class SmartMatchClient(
     companion object {
         const val DEFAULT_ENDPOINT_URL =
             "https://eamonpluto--kwuo-smart-match-web.us-east.modal.run/match"
+        internal const val MAX_RESPONSE_BYTES = 4 * 1024
+
+        private val SECRET_PATTERNS = listOf(
+            Regex("""\b(sk|pk|apik|ghp|gho|ghu|ghs|ghr|xoxb|xoxp)[_-]?[A-Za-z0-9]{16,}\b"""),
+            Regex("""\bAKIA[0-9A-Z]{16}\b"""),
+            Regex("""\bBearer\s+[A-Za-z0-9._\-]{16,}\b""", RegexOption.IGNORE_CASE),
+            Regex("""\b(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S+""", RegexOption.IGNORE_CASE),
+            Regex("""-----BEGIN [A-Z ]*PRIVATE KEY-----"""),
+        )
     }
 }

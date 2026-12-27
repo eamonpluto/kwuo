@@ -179,15 +179,21 @@ class BootstrapManager(private val context: Context) {
             var currentUrl = url
             var conn: java.net.HttpURLConnection? = null
             var redirects = 0
-            while (redirects < 5) {
-                conn = (java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection).apply {
-                    instanceFollowRedirects = true
+            while (true) {
+                if (redirects >= 5) error("Too many redirects downloading bootstrap")
+                val parsedUrl = java.net.URL(currentUrl)
+                if (!parsedUrl.protocol.equals("https", ignoreCase = true)) {
+                    error("Refusing non-HTTPS bootstrap URL")
+                }
+                conn = (parsedUrl.openConnection() as java.net.HttpURLConnection).apply {
+                    instanceFollowRedirects = false
                     connectTimeout = 15_000
                     readTimeout = 30_000
                 }
                 val code = conn.responseCode
                 if (code in 301..308) {
-                    currentUrl = conn.getHeaderField("Location") ?: error("Redirect missing Location")
+                    val location = conn.getHeaderField("Location") ?: error("Redirect missing Location")
+                    currentUrl = java.net.URL(parsedUrl, location).toString()
                     conn.disconnect()
                     redirects++
                 } else {
@@ -199,6 +205,10 @@ class BootstrapManager(private val context: Context) {
             }
             val activeConn = conn ?: error("Failed to open connection")
             val total = activeConn.contentLengthLong
+            if (total > MAX_BOOTSTRAP_BYTES) {
+                activeConn.disconnect()
+                error("Bootstrap archive exceeds maximum allowed size")
+            }
             activeConn.inputStream.buffered().use { input ->
                 FileOutputStream(tempZip).use { output ->
                     val buf = ByteArray(16 * 1024)
@@ -207,8 +217,11 @@ class BootstrapManager(private val context: Context) {
                     while (true) {
                         val n = input.read(buf)
                         if (n <= 0) break
-                        output.write(buf, 0, n)
                         downloaded += n
+                        if (downloaded > MAX_BOOTSTRAP_BYTES) {
+                            error("Bootstrap archive exceeds maximum allowed size")
+                        }
+                        output.write(buf, 0, n)
                         if (downloaded - lastReport >= 512 * 1024) {
                             lastReport = downloaded
                             val mb = downloaded / (1024 * 1024)
@@ -232,6 +245,7 @@ class BootstrapManager(private val context: Context) {
     companion object {
         const val DEFAULT_BOOTSTRAP_URL =
             "https://github.com/eamonpluto/kwuo/releases/latest/download/bootstrap-aarch64.zip"
+        private const val MAX_BOOTSTRAP_BYTES = 200L * 1024 * 1024
 
         private val PKG_SHIM = """
             #!/data/data/dev.kwuo.app/files/usr/bin/sh
