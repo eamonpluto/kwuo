@@ -243,7 +243,7 @@ class SshjSftpClient(
             path = path,
             type = mapType(attrs.type),
             sizeBytes = attrs.size,
-            mode = attrs.permissions.sumOf { it.bit },
+            mode = attrs.permissions.sumOf { it.mask },
             modifiedAtMs = attrs.mtime * 1000L,
             uid = attrs.uid,
             gid = attrs.gid,
@@ -261,7 +261,7 @@ class SshjSftpClient(
             path = path,
             type = mapType(attrs.type),
             sizeBytes = attrs.size,
-            mode = attrs.permissions.sumOf { it.bit },
+            mode = attrs.permissions.sumOf { it.mask },
             modifiedAtMs = attrs.mtime * 1000L,
             uid = attrs.uid,
             gid = attrs.gid,
@@ -288,7 +288,7 @@ class SshjSftpClient(
         requireSftp().rm(path)
     }
 
-    override suspend fun deleteDirectory(path: String, recursive: Boolean) = withContext(Dispatchers.IO) {
+    override suspend fun deleteDirectory(path: String, recursive: Boolean): Unit = withContext(Dispatchers.IO) {
         val client = requireSftp()
         if (recursive) {
             for (child in client.ls(path)) {
@@ -302,7 +302,7 @@ class SshjSftpClient(
         client.rmdir(path)
     }
 
-    override suspend fun chmod(path: String, mode: Int, recursive: Boolean) = withContext(Dispatchers.IO) {
+    override suspend fun chmod(path: String, mode: Int, recursive: Boolean): Unit = withContext(Dispatchers.IO) {
         val client = requireSftp()
         client.chmod(path, mode)
         if (recursive) {
@@ -410,7 +410,7 @@ class SshjSftpClient(
             path = info.path,
             type = mapType(attrs.type),
             sizeBytes = attrs.size,
-            mode = attrs.permissions.sumOf { it.bit },
+            mode = attrs.permissions.sumOf { it.mask },
             modifiedAtMs = attrs.mtime * 1000L,
             uid = attrs.uid,
             gid = attrs.gid,

@@ -65,12 +65,12 @@ class TransferQueue(
             destPath = destPath,
             totalBytes = totalBytes,
         )
-        val runner: suspend (TransferTask, Long) -> Unit = { current, resumeOffset ->
+        val runner: suspend (TransferTask, Long) -> Unit = runner@{ current, resumeOffset ->
             val targetPath = resolveConflictPath(destClient, current.destPath, conflictPolicy)
-                ?: run {
-                    updateTask(current.id) { it.copy(state = TransferState.CANCELLED, error = "Skipped (file exists)") }
-                    return@run
-                }
+            if (targetPath == null) {
+                updateTask(current.id) { it.copy(state = TransferState.CANCELLED, error = "Skipped (file exists)") }
+                return@runner
+            }
             if (targetPath != current.destPath) {
                 updateTask(current.id) { it.copy(destPath = targetPath, fileName = PathUtils.name(targetPath)) }
             }
@@ -156,12 +156,12 @@ class TransferQueue(
             destPath = destPath,
             totalBytes = totalBytes,
         )
-        val runner: suspend (TransferTask, Long) -> Unit = { current, resumeOffset ->
+        val runner: suspend (TransferTask, Long) -> Unit = runner@{ current, resumeOffset ->
             val targetPath = resolveConflictPath(destClient, current.destPath, conflictPolicy)
-                ?: run {
-                    updateTask(current.id) { it.copy(state = TransferState.CANCELLED, error = "Skipped (file exists)") }
-                    return@run
-                }
+            if (targetPath == null) {
+                updateTask(current.id) { it.copy(state = TransferState.CANCELLED, error = "Skipped (file exists)") }
+                return@runner
+            }
             if (targetPath != current.destPath) {
                 updateTask(current.id) { it.copy(destPath = targetPath, fileName = PathUtils.name(targetPath)) }
             }
