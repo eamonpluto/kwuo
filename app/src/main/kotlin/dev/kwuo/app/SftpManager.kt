@@ -2,6 +2,7 @@ package dev.kwuo.app
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import dev.kwuo.sftp.client.LocalSftpClient
 import dev.kwuo.sftp.client.SftpClient
@@ -98,6 +99,12 @@ data class PendingAuthRequest(
     val deferred: CompletableDeferred<CharArray?>,
 )
 
+data class PendingConflictRequest(
+    val task: TransferTask,
+    val destPath: String,
+    val deferred: CompletableDeferred<ConflictPolicy>,
+)
+
 /**
  * Owns pooled SFTP connections, multi-tab browser state, TransferQueue,
  * and non-secret Room persistence. Lives alongside [SessionService] so
@@ -112,6 +119,10 @@ class SftpManager(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val clients = ConcurrentHashMap<String, SftpClient>()
+    private val conflictMutex = kotlinx.coroutines.sync.Mutex()
+
+    private val _conflictPrompt = MutableStateFlow<PendingConflictRequest?>(null)
+    val conflictPrompt: StateFlow<PendingConflictRequest?> = _conflictPrompt.asStateFlow()
 
     val transferQueue = TransferQueue(
         maxConcurrent = 2,
@@ -136,6 +147,17 @@ class SftpManager(context: Context) {
                         )
                     )
                 }
+            }
+        },
+        onConflict = { task, destPath ->
+            conflictMutex.lock()
+            val deferred = CompletableDeferred<ConflictPolicy>()
+            _conflictPrompt.value = PendingConflictRequest(task, destPath, deferred)
+            try {
+                deferred.await()
+            } finally {
+                _conflictPrompt.value = null
+                conflictMutex.unlock()
             }
         },
     )
@@ -167,6 +189,35 @@ class SftpManager(context: Context) {
     init {
         openLocalTab()
         refreshConnections()
+        restoreTransfers()
+    }
+
+    private fun restoreTransfers() {
+        scope.launch {
+            val restored = runCatching {
+                dao.getRecentSftpTransfers().map { entity ->
+                    TransferTask(
+                        id = entity.id,
+                        direction = runCatching { TransferDirection.valueOf(entity.direction) }
+                            .getOrDefault(TransferDirection.DOWNLOAD),
+                        fileName = entity.fileName,
+                        sourceLabel = entity.sourceLabel,
+                        sourcePath = entity.sourcePath,
+                        destLabel = entity.destLabel,
+                        destPath = entity.destPath,
+                        totalBytes = entity.totalBytes,
+                        transferredBytes = entity.transferredBytes,
+                        state = runCatching { TransferState.valueOf(entity.state) }
+                            .getOrDefault(TransferState.PAUSED),
+                        error = entity.error,
+                        updatedAtMs = entity.updatedAtMs,
+                    )
+                }
+            }.getOrDefault(emptyList())
+            if (restored.isNotEmpty()) {
+                transferQueue.restoreTasks(restored)
+            }
+        }
     }
 
     fun clearStatusMessage() {
@@ -346,6 +397,10 @@ class SftpManager(context: Context) {
         _authPrompt.value?.deferred?.complete(secret)
     }
 
+    fun answerConflict(policy: ConflictPolicy) {
+        _conflictPrompt.value?.deferred?.complete(policy)
+    }
+
     fun selectTab(tabId: String) {
         _activeTabId.value = tabId
     }
@@ -510,7 +565,7 @@ class SftpManager(context: Context) {
 
     // --- SAF Upload / Download ---
 
-    fun uploadUris(tabId: String, uris: List<Uri>, conflictPolicy: ConflictPolicy = ConflictPolicy.KEEP_BOTH) {
+    fun uploadUris(tabId: String, uris: List<Uri>, conflictPolicy: ConflictPolicy = ConflictPolicy.ASK) {
         val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
         val client = clients[tabId] ?: return
         for (uri in uris) {
@@ -560,13 +615,129 @@ class SftpManager(context: Context) {
     }
 
     /**
+     * Downloads selected files directly into a user-chosen SAF folder (OpenDocumentTree).
+     * Reuses the interactive conflict prompt (Overwrite / Keep both / Skip) if a sibling
+     * with the same display name already exists in the chosen folder.
+     */
+    fun downloadEntriesToTree(
+        tabId: String,
+        entries: List<RemoteEntry>,
+        treeUri: Uri,
+        conflictPolicy: ConflictPolicy = ConflictPolicy.ASK,
+    ) {
+        val client = clients[tabId] ?: return
+        val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        var queued = 0
+        for (entry in entries) {
+            if (entry.isDirectory && !entry.isSymlink) continue
+            val safeName = PathUtils.sanitizeLocalFileName(entry.name)
+            transferQueue.enqueueStreamDownload(
+                sourceClient = client,
+                fileName = safeName,
+                sourcePath = entry.path,
+                destLabel = "Folder",
+                destPath = "$parentDocId/$safeName",
+                totalBytes = entry.sizeBytes,
+                openOutput = { append ->
+                    withContext(Dispatchers.IO) {
+                        val existing = findTreeChild(childrenUri, safeName)
+                        var targetName = safeName
+                        var overwriteDocUri: Uri? = null
+                        if (existing != null && !append) {
+                            val effective = if (conflictPolicy == ConflictPolicy.ASK) {
+                                conflictMutex.lock()
+                                val deferred = CompletableDeferred<ConflictPolicy>()
+                                val promptTask = TransferTask(
+                                    id = "saf-${UUID.randomUUID()}",
+                                    direction = TransferDirection.DOWNLOAD,
+                                    fileName = safeName,
+                                    sourceLabel = client.label,
+                                    sourcePath = entry.path,
+                                    destLabel = "Folder",
+                                    destPath = "$parentDocId/$safeName",
+                                    totalBytes = entry.sizeBytes,
+                                    state = TransferState.AWAITING_CONFLICT,
+                                )
+                                _conflictPrompt.value = PendingConflictRequest(promptTask, "$parentDocId/$safeName", deferred)
+                                try {
+                                    deferred.await()
+                                } finally {
+                                    _conflictPrompt.value = null
+                                    conflictMutex.unlock()
+                                }
+                            } else {
+                                conflictPolicy
+                            }
+                            when (effective) {
+                                ConflictPolicy.SKIP -> throw IllegalStateException("Skipped (file exists)")
+                                ConflictPolicy.OVERWRITE -> overwriteDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existing)
+                                ConflictPolicy.KEEP_BOTH, ConflictPolicy.ASK -> {
+                                    val siblings = listTreeChildNames(childrenUri)
+                                    targetName = PathUtils.uniqueSiblingName(safeName, siblings)
+                                }
+                            }
+                        }
+                        val docUri = overwriteDocUri ?: DocumentsContract.createDocument(
+                            appContext.contentResolver,
+                            parentDocUri,
+                            "application/octet-stream",
+                            targetName,
+                        ) ?: throw IllegalStateException("Could not create $targetName in selected folder.")
+                        val mode = if (append) "wa" else "wt"
+                        appContext.contentResolver.openOutputStream(docUri, mode)
+                            ?: throw IllegalStateException("Could not open $targetName for writing.")
+                    }
+                },
+            )
+            queued++
+        }
+        clearSelection(tabId)
+        _statusMessage.value = "Queued $queued download(s) to selected folder"
+    }
+
+    private fun findTreeChild(childrenUri: Uri, displayName: String): String? {
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        )
+        return runCatching {
+            appContext.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0 && cursor.getString(nameIdx) == displayName && idIdx >= 0) {
+                        return@use cursor.getString(idIdx)
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    private fun listTreeChildNames(childrenUri: Uri): Set<String> {
+        val projection = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+        val names = mutableSetOf<String>()
+        runCatching {
+            appContext.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0) cursor.getString(nameIdx)?.let(names::add)
+                }
+            }
+        }
+        return names
+    }
+
+    /**
      * Direct server-to-server streaming between two open tabs.
      */
     fun transferBetweenTabs(
         sourceTabId: String,
         destTabId: String,
         entries: List<RemoteEntry>,
-        conflictPolicy: ConflictPolicy = ConflictPolicy.KEEP_BOTH,
+        conflictPolicy: ConflictPolicy = ConflictPolicy.ASK,
     ) {
         val srcTab = _tabs.value.firstOrNull { it.id == sourceTabId } ?: return
         val dstTab = _tabs.value.firstOrNull { it.id == destTabId } ?: return

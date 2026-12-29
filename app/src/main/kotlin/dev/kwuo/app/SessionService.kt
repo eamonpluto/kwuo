@@ -545,6 +545,9 @@ class SessionService : Service() {
     lateinit var sftpManager: SftpManager
         private set
 
+    @Volatile
+    private var lastNotificationText: String = "Session active"
+
     override fun onCreate() {
         super.onCreate()
         store = SessionStore(applicationContext)
@@ -573,7 +576,35 @@ class SessionService : Service() {
         emitActiveState(placeholder)
         syncTabsFlow()
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification("Session active"))
+        startForeground(NOTIFICATION_ID, buildNotification(lastNotificationText))
+
+        // Push per-transfer progress and cancel action into the foreground notification.
+        scope.launch {
+            var lastKey = ""
+            sftpManager.transferQueue.tasks.collect { tasks ->
+                val active = tasks.filter {
+                    it.state == dev.kwuo.sftp.model.TransferState.RUNNING ||
+                        it.state == dev.kwuo.sftp.model.TransferState.QUEUED ||
+                        it.state == dev.kwuo.sftp.model.TransferState.AWAITING_CONFLICT
+                }
+                if (active.isEmpty()) {
+                    if (lastKey.isNotEmpty()) {
+                        lastKey = ""
+                        updateNotification(lastNotificationText)
+                    }
+                    return@collect
+                }
+                val primary = active.firstOrNull {
+                    it.state == dev.kwuo.sftp.model.TransferState.RUNNING
+                } ?: active.first()
+                val pct = primary.progressFraction?.let { (it * 100f).toInt().coerceIn(0, 100) } ?: -1
+                val key = "${primary.id}:${primary.state}:$pct:${active.size}"
+                if (key == lastKey) return@collect
+                lastKey = key
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.notify(NOTIFICATION_ID, buildTransferNotification(primary, active.size, pct))
+            }
+        }
 
         scope.launch {
             val restoredSessions = withContext(Dispatchers.IO) {
@@ -712,16 +743,24 @@ class SessionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_EXIT) {
-            runtimes.values.forEach { rt ->
-                persistTab(rt)
-                rt.destroy()
+        when (intent?.action) {
+            ACTION_EXIT -> {
+                runtimes.values.forEach { rt ->
+                    persistTab(rt)
+                    rt.destroy()
+                }
+                wakeLock?.let { if (it.isHeld) it.release() }
+                _wakeLockHeld.value = false
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
             }
-            wakeLock?.let { if (it.isHeld) it.release() }
-            _wakeLockHeld.value = false
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
+            ACTION_CANCEL_TRANSFER -> {
+                val transferId = intent.getStringExtra(EXTRA_TRANSFER_ID)
+                if (!transferId.isNullOrBlank() && ::sftpManager.isInitialized) {
+                    sftpManager.transferQueue.cancel(transferId)
+                }
+            }
         }
         return START_STICKY
     }
@@ -960,7 +999,67 @@ class SessionService : Service() {
             .build()
     }
 
+    private fun buildTransferNotification(
+        task: dev.kwuo.sftp.model.TransferTask,
+        activeCount: Int,
+        percent: Int,
+    ): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val cancelIntent = Intent(this, SessionService::class.java).apply {
+            action = ACTION_CANCEL_TRANSFER
+            putExtra(EXTRA_TRANSFER_ID, task.id)
+        }
+        val cancelPendingIntent = PendingIntent.getService(
+            this,
+            2,
+            cancelIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val exitIntent = Intent(this, SessionService::class.java).apply {
+            action = ACTION_EXIT
+        }
+        val exitPendingIntent = PendingIntent.getService(
+            this,
+            1,
+            exitIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val verb = when (task.state) {
+            dev.kwuo.sftp.model.TransferState.AWAITING_CONFLICT -> "Conflict: "
+            dev.kwuo.sftp.model.TransferState.QUEUED -> "Queued: "
+            else -> when (task.direction) {
+                dev.kwuo.sftp.model.TransferDirection.UPLOAD -> "Uploading "
+                dev.kwuo.sftp.model.TransferDirection.DOWNLOAD -> "Downloading "
+                else -> "Transferring "
+            }
+        }
+        val extra = if (activeCount > 1) " (+${activeCount - 1} more)" else ""
+        val pctText = if (percent >= 0) " · $percent%" else ""
+        val text = "$verb${task.fileName}$pctText$extra"
+        val indeterminate = percent < 0 || task.state == dev.kwuo.sftp.model.TransferState.QUEUED
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Kwuo")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_menu_upload)
+            .setContentIntent(openPendingIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, percent.coerceIn(0, 100), indeterminate)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelPendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Exit", exitPendingIntent)
+            .build()
+    }
+
     private fun updateNotification(text: String) {
+        lastNotificationText = text
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIFICATION_ID, buildNotification(text))
     }
@@ -989,6 +1088,8 @@ class SessionService : Service() {
         const val CHANNEL_ID = "kwuo_session_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_EXIT = "dev.kwuo.app.ACTION_EXIT"
+        const val ACTION_CANCEL_TRANSFER = "dev.kwuo.app.ACTION_CANCEL_TRANSFER"
+        const val EXTRA_TRANSFER_ID = "dev.kwuo.app.EXTRA_TRANSFER_ID"
         const val MIN_CHAT_COLUMNS = 40
         const val MAX_CHAT_COLUMNS = 200
         const val MIN_CHAT_ROWS = 12

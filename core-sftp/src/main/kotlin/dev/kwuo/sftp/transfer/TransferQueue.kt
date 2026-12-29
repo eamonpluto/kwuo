@@ -35,6 +35,7 @@ class TransferQueue(
     private val maxConcurrent: Int = 2,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val onTaskChanged: (TransferTask) -> Unit = {},
+    private val onConflict: (suspend (TransferTask, String) -> ConflictPolicy)? = null,
 ) {
     private val semaphore = Semaphore(maxConcurrent.coerceIn(1, 4))
     private val _tasks = MutableStateFlow<List<TransferTask>>(emptyList())
@@ -66,7 +67,7 @@ class TransferQueue(
             totalBytes = totalBytes,
         )
         val runner: suspend (TransferTask, Long) -> Unit = runner@{ current, resumeOffset ->
-            val targetPath = resolveConflictPath(destClient, current.destPath, conflictPolicy)
+            val targetPath = resolveConflictPath(current, destClient, current.destPath, conflictPolicy)
             if (targetPath == null) {
                 updateTask(current.id) { it.copy(state = TransferState.CANCELLED, error = "Skipped (file exists)") }
                 return@runner
@@ -157,7 +158,7 @@ class TransferQueue(
             totalBytes = totalBytes,
         )
         val runner: suspend (TransferTask, Long) -> Unit = runner@{ current, resumeOffset ->
-            val targetPath = resolveConflictPath(destClient, current.destPath, conflictPolicy)
+            val targetPath = resolveConflictPath(current, destClient, current.destPath, conflictPolicy)
             if (targetPath == null) {
                 updateTask(current.id) { it.copy(state = TransferState.CANCELLED, error = "Skipped (file exists)") }
                 return@runner
@@ -257,6 +258,27 @@ class TransferQueue(
         _tasks.update { list -> list.filterNot { it.id in finishedIds } }
     }
 
+    /**
+     * Restores persisted transfer metadata from Room on service startup so
+     * incomplete tasks remain visible in the queue history.
+     */
+    fun restoreTasks(persisted: List<TransferTask>) {
+        if (persisted.isEmpty()) return
+        _tasks.update { existing ->
+            val existingIds = existing.mapTo(HashSet()) { it.id }
+            val toAdd = persisted.filterNot { it.id in existingIds }.map { task ->
+                when (task.state) {
+                    TransferState.RUNNING,
+                    TransferState.QUEUED,
+                    TransferState.AWAITING_CONFLICT,
+                    -> task.copy(state = TransferState.PAUSED, speedBytesPerSec = 0L)
+                    else -> task
+                }
+            }
+            existing + toAdd
+        }
+    }
+
     private fun registerAndLaunch(task: TransferTask, runner: suspend (TransferTask, Long) -> Unit) {
         runners[task.id] = runner
         _tasks.update { listOf(task) + it }
@@ -313,13 +335,26 @@ class TransferQueue(
     }
 
     private suspend fun resolveConflictPath(
+        task: TransferTask,
         destClient: SftpClient,
         destPath: String,
         policy: ConflictPolicy,
     ): String? {
         if (policy == ConflictPolicy.OVERWRITE) return destPath
         if (!destClient.exists(destPath)) return destPath
-        return when (policy) {
+        val effectivePolicy = if (policy == ConflictPolicy.ASK && onConflict != null) {
+            updateTask(task.id) { it.copy(state = TransferState.AWAITING_CONFLICT, speedBytesPerSec = 0L) }
+            try {
+                onConflict.invoke(task, destPath)
+            } finally {
+                updateTask(task.id) {
+                    if (it.state == TransferState.AWAITING_CONFLICT) it.copy(state = TransferState.RUNNING) else it
+                }
+            }
+        } else {
+            policy
+        }
+        return when (effectivePolicy) {
             ConflictPolicy.SKIP -> null
             ConflictPolicy.KEEP_BOTH -> {
                 val parent = PathUtils.parent(destPath)

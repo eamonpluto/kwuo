@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,16 +49,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kwuo.sftp.model.AuthPromptKind
 import dev.kwuo.sftp.model.AuthType
+import dev.kwuo.sftp.model.ConflictPolicy
 import dev.kwuo.sftp.model.ConnectionProfile
 import dev.kwuo.sftp.model.RemoteEntry
 import dev.kwuo.sftp.model.TransferDirection
@@ -84,6 +91,7 @@ fun SftpScreen(
     val configHosts by manager.configHosts.collectAsState()
     val hostKeyReq by manager.hostKeyPrompt.collectAsState()
     val authReq by manager.authPrompt.collectAsState()
+    val conflictReq by manager.conflictPrompt.collectAsState()
     val editorState by manager.editorState.collectAsState()
     val statusMsg by manager.statusMessage.collectAsState()
 
@@ -98,6 +106,7 @@ fun SftpScreen(
     var deleteTargets by remember { mutableStateOf<List<RemoteEntry>?>(null) }
     var chmodTargets by remember { mutableStateOf<List<RemoteEntry>?>(null) }
     var transferTargets by remember { mutableStateOf<List<RemoteEntry>?>(null) }
+    var pendingDownloadEntries by remember { mutableStateOf<List<RemoteEntry>?>(null) }
 
     val uploadPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -105,6 +114,17 @@ fun SftpScreen(
         val tabId = activeTab?.id
         if (tabId != null && uris.isNotEmpty()) {
             manager.uploadUris(tabId, uris)
+        }
+    }
+
+    val downloadTreePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        val tabId = activeTab?.id
+        val entries = pendingDownloadEntries
+        pendingDownloadEntries = null
+        if (tabId != null && treeUri != null && !entries.isNullOrEmpty()) {
+            manager.downloadEntriesToTree(tabId, entries, treeUri)
         }
     }
 
@@ -329,8 +349,22 @@ fun SftpScreen(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
                         )
-                        TextButton(onClick = { manager.downloadEntriesToLocal(activeTab.id, selectedEntries) }) {
+                        TextButton(
+                            onClick = { manager.downloadEntriesToLocal(activeTab.id, selectedEntries) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
                             Text("Download", fontSize = 12.sp)
+                        }
+                        TextButton(
+                            onClick = {
+                                pendingDownloadEntries = selectedEntries
+                                downloadTreePicker.launch(null)
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics { contentDescription = "Save selected files to a chosen folder" },
+                        ) {
+                            Text("Save to…", fontSize = 12.sp)
                         }
                         if (tabs.size > 1) {
                             TextButton(onClick = { transferTargets = selectedEntries }) {
@@ -687,6 +721,56 @@ fun SftpScreen(
             },
         )
     }
+    conflictReq?.let { req ->
+        AlertDialog(
+            onDismissRequest = { manager.answerConflict(ConflictPolicy.SKIP) },
+            title = { Text("File already exists") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = req.task.fileName,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = req.destPath,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Choose how to handle this conflict:",
+                        fontSize = 13.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = { manager.answerConflict(ConflictPolicy.KEEP_BOTH) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .semantics { contentDescription = "Keep both files by renaming" },
+                    ) { Text("Keep both") }
+                    Button(
+                        onClick = { manager.answerConflict(ConflictPolicy.OVERWRITE) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .semantics { contentDescription = "Overwrite existing file" },
+                    ) { Text("Overwrite") }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { manager.answerConflict(ConflictPolicy.SKIP) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = "Skip this file transfer" },
+                ) { Text("Skip") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -707,7 +791,9 @@ private fun BreadcrumbRow(
             fontWeight = FontWeight.Bold,
             modifier = Modifier
                 .clickable { onNavigate("/") }
-                .padding(horizontal = 4.dp, vertical = 6.dp),
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 6.dp, vertical = 12.dp)
+                .semantics { contentDescription = "Navigate to root directory" },
         )
         var acc = ""
         segments.forEach { seg ->
@@ -719,7 +805,9 @@ private fun BreadcrumbRow(
                 fontSize = 13.sp,
                 modifier = Modifier
                     .clickable { onNavigate(target) }
-                    .padding(horizontal = 2.dp, vertical = 6.dp),
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 4.dp, vertical = 12.dp)
+                    .semantics { contentDescription = "Navigate to $target" },
             )
             Text("/", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         }
@@ -795,38 +883,168 @@ private fun SftpEditorView(
     onTailInTerm: () -> Unit,
     onClose: () -> Unit,
 ) {
+    var wordWrap by remember { mutableStateOf(true) }
+    var showFindBar by remember { mutableStateOf(false) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var currentMatchIndex by remember { mutableStateOf(0) }
+    val isLargeFile = remember(state.content.length) { state.content.length > 256 * 1024 }
+    var fieldValue by remember(state.path) { mutableStateOf(TextFieldValue(state.content)) }
+    if (fieldValue.text != state.content) {
+        fieldValue = fieldValue.copy(text = state.content)
+    }
+
+    val requestClose: () -> Unit = {
+        if (state.isDirty) showDiscardDialog = true else onClose()
+    }
+
+    val matchRanges = remember(state.content, findQuery) {
+        if (findQuery.isEmpty()) emptyList()
+        else {
+            val out = mutableListOf<IntRange>()
+            var from = 0
+            while (from < state.content.length) {
+                val idx = state.content.indexOf(findQuery, startIndex = from, ignoreCase = true)
+                if (idx < 0) break
+                out += idx until (idx + findQuery.length)
+                from = idx + findQuery.length.coerceAtLeast(1)
+            }
+            out
+        }
+    }
+    if (matchRanges.isNotEmpty() && currentMatchIndex >= matchRanges.size) {
+        currentMatchIndex = 0
+    }
+
+    val jumpToMatch: (Int) -> Unit = { idx ->
+        if (matchRanges.isNotEmpty()) {
+            val wrapped = ((idx % matchRanges.size) + matchRanges.size) % matchRanges.size
+            currentMatchIndex = wrapped
+            val range = matchRanges[wrapped]
+            fieldValue = fieldValue.copy(selection = TextRange(range.first, range.last + 1))
+        }
+    }
+
+    val lines = remember(state.content) { state.content.split('\n') }
+    val gutterText = remember(lines.size) {
+        (1..lines.size).joinToString("\n")
+    }
+    val verticalScroll = rememberScrollState()
+    val horizontalScroll = rememberScrollState()
+
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 1.dp) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = state.fileName + if (state.isDirty) " •" else "",
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = state.path,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = state.fileName + if (state.isDirty) " •" else "",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = state.path,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { showFindBar = !showFindBar },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics { contentDescription = "Toggle find in file" },
+                        ) { Text("Find", fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = { wordWrap = !wordWrap },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics {
+                                    contentDescription = if (wordWrap) "Disable word wrap" else "Enable word wrap"
+                                },
+                        ) { Text(if (wordWrap) "Wrap" else "No wrap", fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = onTailInTerm,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics { contentDescription = "Tail file in terminal" },
+                        ) { Text("Tail", fontSize = 12.sp) }
+                        Button(
+                            onClick = { onSave(false) },
+                            enabled = state.isDirty && !state.isSaving,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text(if (state.isSaving) "Saving…" else "Save", fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = requestClose,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics { contentDescription = "Close editor" },
+                        ) { Text("Close", fontSize = 12.sp) }
+                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = onTailInTerm) { Text("Tail", fontSize = 12.sp) }
-                    Button(
-                        onClick = { onSave(false) },
-                        enabled = state.isDirty && !state.isSaving,
-                    ) { Text(if (state.isSaving) "Saving…" else "Save", fontSize = 12.sp) }
-                    OutlinedButton(onClick = onClose) { Text("Close", fontSize = 12.sp) }
+                if (showFindBar) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = findQuery,
+                            onValueChange = {
+                                findQuery = it
+                                currentMatchIndex = 0
+                            },
+                            placeholder = { Text("Find in file…", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { contentDescription = "Find in file query" },
+                        )
+                        Text(
+                            text = if (matchRanges.isEmpty()) "0" else "${currentMatchIndex + 1}/${matchRanges.size}",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            onClick = { jumpToMatch(currentMatchIndex - 1) },
+                            enabled = matchRanges.isNotEmpty(),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics { contentDescription = "Previous match" },
+                        ) { Text("Prev", fontSize = 12.sp) }
+                        TextButton(
+                            onClick = { jumpToMatch(currentMatchIndex + 1) },
+                            enabled = matchRanges.isNotEmpty(),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics { contentDescription = "Next match" },
+                        ) { Text("Next", fontSize = 12.sp) }
+                        TextButton(
+                            onClick = {
+                                showFindBar = false
+                                findQuery = ""
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics { contentDescription = "Close find bar" },
+                        ) { Text("Done", fontSize = 12.sp) }
+                    }
                 }
             }
         }
@@ -839,7 +1057,31 @@ private fun SftpEditorView(
                 ) {
                     Text(state.conflictWarning, fontSize = 12.sp, color = Color(0xFF6B4F12), modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
-                    Button(onClick = { onSave(true) }) { Text("Overwrite", fontSize = 12.sp) }
+                    Button(
+                        onClick = { onSave(true) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Overwrite", fontSize = 12.sp) }
+                }
+            }
+        }
+        if (isLargeFile) {
+            Surface(color = Color(0xFFFFF3CD), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Large file (${state.content.length / 1024} KB). Editing may feel slow; use Tail for live logs.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF6B4F12),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(
+                        onClick = onTailInTerm,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Tail", fontSize = 12.sp) }
                 }
             }
         }
@@ -851,13 +1093,73 @@ private fun SftpEditorView(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             )
         }
-        OutlinedTextField(
-            value = state.content,
-            onValueChange = onContentChange,
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+        Row(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(verticalScroll)
                 .padding(8.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Text(
+                text = gutterText,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier
+                    .padding(end = 8.dp, top = 16.dp)
+                    .semantics { contentDescription = "Line numbers" },
+            )
+            val editorModifier = if (wordWrap) {
+                Modifier.weight(1f)
+            } else {
+                Modifier
+                    .weight(1f)
+                    .horizontalScroll(horizontalScroll)
+            }
+            OutlinedTextField(
+                value = fieldValue,
+                onValueChange = { updated ->
+                    fieldValue = updated
+                    if (updated.text != state.content) {
+                        onContentChange(updated.text)
+                    }
+                },
+                textStyle = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                ),
+                modifier = editorModifier.semantics {
+                    contentDescription = "File editor for ${state.fileName}"
+                },
+            )
+        }
+    }
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("Discard unsaved changes?") },
+            text = { Text("You have unsaved edits in ${state.fileName}.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiscardDialog = false
+                        onClose()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = "Discard unsaved changes and close editor" },
+                ) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDiscardDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = "Keep editing" },
+                ) { Text("Keep editing") }
+            },
         )
     }
 }
