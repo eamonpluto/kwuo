@@ -35,7 +35,7 @@
 - **Ask mode & action catalog** — Offline keyword search over 55 curated Android terminal actions with shell-quoted blanks and a risk checker before anything runs.
 - **Opt-in Smart Match** — Optional Modal + TypeSafe Jev proxy (`match-proxy/`) that picks only a valid catalog ID (never invents or executes shell commands). Off until the user explicitly consents, with a 2-second timeout, secret-pattern guard, no-reorder touch protection, and persistent per-IP/per-install/global rate limits.
 - **Free built-in SFTP client** — Multi-tab remote & Local file browser (`:core-sftp`, powered by Apache-2.0 SSHJ) with one-tap **Files** access from active `ssh` sessions, `~/.ssh/config` & `known_hosts` SHA256 verification, secret-safe auth prompts, SAF upload/download, direct server-to-server transfers, pause/resume queue, `chmod`, symlink badges, and an inline text editor with `mtime` conflict detection.
-- **Custom aarch64 bootstrap** — HTTPS-verified `bash`, `apt`, and `pkg` environment with automatic size and redirect limits.
+- **Termux-compatible aarch64 bootstrap** — HTTPS-verified `bash`, `apt`, and `pkg` environment with automatic size and redirect limits, so familiar Termux commands work out of the box when migrating.
 - **Power-user essentials** — Multi-line composer, quick keys row, swipe reply, pins, Room/FTS4 history search, Bin (safe trash), and Markdown export.
 
 ## Project Structure
