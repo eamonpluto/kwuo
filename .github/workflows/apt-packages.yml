@@ -198,16 +198,17 @@ jobs:
           set -uo pipefail
           : > build-failures.txt
           cd termux-packages
-          while IFS= read -r pkg; do
+          mapfile -t PKGS < ../batch-packages.txt
+          for pkg in "${PKGS[@]}"; do
             [ -z "$pkg" ] && continue
             echo "=== Building ${pkg} ==="
             if ! ./scripts/run-docker.sh env \
               TERMUX_OUTPUT_DIR="/home/builder/termux-packages/output" \
-              ./build-package.sh -I -a "${ARCH}" "${pkg}"; then
+              ./build-package.sh -I -a "${ARCH}" "${pkg}" < /dev/null; then
               echo "${pkg}" >> ../build-failures.txt
               echo "::warning::Failed to build ${pkg}; recorded in build-failures.txt"
             fi
-          done < ../batch-packages.txt
+          done
 
           cd ..
           for deb in termux-packages/output/*.deb; do
