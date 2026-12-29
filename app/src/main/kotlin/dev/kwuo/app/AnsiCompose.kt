@@ -115,10 +115,15 @@ object AnsiCompose {
                     val rawFg = resolveColor(s.fgRgb, s.fgColorIndex, ansiInts)
                     val rawBg = resolveColor(s.bgRgb, s.bgColorIndex, ansiInts)
 
-                    val (resolvedFg, resolvedBg) = if (s.inverse) {
+                    val (baseFg, resolvedBg) = if (s.inverse) {
                         (rawBg ?: palette.surface) to (rawFg ?: palette.textPrimary)
                     } else {
                         (rawFg ?: palette.textPrimary) to rawBg
+                    }
+                    val resolvedFg = if (resolvedBg != null) {
+                        ensureLegibleOnBackground(baseFg, resolvedBg)
+                    } else {
+                        baseFg
                     }
                     val finalFg = if (s.dim) resolvedFg.copy(alpha = 0.65f) else resolvedFg
                     addStyle(
@@ -141,4 +146,22 @@ object AnsiCompose {
         }
         return result
     }
+
+    private fun ensureLegibleOnBackground(fg: Color, bg: Color): Color {
+        if (contrastRatio(fg, bg) >= 3.5f) return fg
+        val onDark = Color.White
+        val onLight = Color(0xFF111827)
+        return if (contrastRatio(onDark, bg) >= contrastRatio(onLight, bg)) onDark else onLight
+    }
+
+    private fun contrastRatio(a: Color, b: Color): Float {
+        val l1 = relativeLuminance(a)
+        val l2 = relativeLuminance(b)
+        val lighter = maxOf(l1, l2)
+        val darker = minOf(l1, l2)
+        return (lighter + 0.05f) / (darker + 0.05f)
+    }
+
+    private fun relativeLuminance(c: Color): Float =
+        0.2126f * c.red + 0.7152f * c.green + 0.0722f * c.blue
 }
