@@ -542,11 +542,14 @@ class SessionService : Service() {
 
     private val _altScreenActive = MutableStateFlow(false)
     val altScreenActive: StateFlow<Boolean> = _altScreenActive.asStateFlow()
+    lateinit var sftpManager: SftpManager
+        private set
 
     override fun onCreate() {
         super.onCreate()
         store = SessionStore(applicationContext)
         bootstrapManager = BootstrapManager(applicationContext)
+        sftpManager = SftpManager(applicationContext)
 
         // Probe native PTY availability once.
         ptyNativeAvailable = try {

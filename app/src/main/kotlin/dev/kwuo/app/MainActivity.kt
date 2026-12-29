@@ -178,7 +178,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onOpenTermCommand = { cmd ->
                             showSftp = false
-                            svc.sendInput(cmd, addNewline = true)
+                            svc.sendStdin(cmd, echoOff = false)
                         },
                     )
                 } else if (showFullTerminal) {

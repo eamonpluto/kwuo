@@ -661,7 +661,7 @@ fun SftpScreen(
                         visualTransformation = if (isPassword) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = if (isPassword) KeyboardType.Password else KeyboardType.Text,
-                            autoCorrectEnabled = false,
+                            autoCorrect = false,
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1008,8 +1008,8 @@ private fun SftpTransfersDialog(
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace,
                                 )
-                                if (task.error != null) {
-                                    Text(task.error, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                                task.error?.let { err ->
+                                    Text(err, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     if (task.state == TransferState.RUNNING) {
