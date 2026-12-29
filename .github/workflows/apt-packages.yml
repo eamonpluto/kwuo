@@ -1,0 +1,399 @@
+name: Build & publish Kwuo Top-100 APT packages (aarch64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      batch:
+        description: "Package batch to build (or publish-only)"
+        required: true
+        default: "sys-utils"
+        type: choice
+        options:
+          - all-light
+          - shells-ux
+          - files-archives
+          - editors-text
+          - networking
+          - git-buildtools
+          - data-crypto
+          - sys-utils
+          - langs-mid
+          - heavy-golang
+          - heavy-bun
+          - heavy-rust
+          - heavy-clang
+          - publish-only
+      force_rebuild:
+        description: "Rebuild packages even if already present in live APT index"
+        required: false
+        default: false
+        type: boolean
+      termux_packages_ref:
+        description: "termux-packages branch or commit SHA"
+        required: false
+        default: "4b0dce889cf91f61930f05c79745c42c9900eabe"
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  PKG_NAME: dev.kwuo.app
+  APT_REPO_URL: https://eamonpluto.github.io/kwuo/apt/
+  KWUO_REPO_GPG: bootstrap/kwuo-repo.gpg
+  ARCH: aarch64
+  SIZE_WARN_MB: "800"
+  SIZE_FAIL_MB: "950"
+
+jobs:
+  plan:
+    name: Plan batches
+    runs-on: ubuntu-latest
+    outputs:
+      batches: ${{ steps.select.outputs.batches }}
+      should_build: ${{ steps.select.outputs.should_build }}
+    steps:
+      - id: select
+        env:
+          BATCH: ${{ inputs.batch }}
+        run: |
+          if [ "$BATCH" = "publish-only" ]; then
+            echo "batches=[]" >> "$GITHUB_OUTPUT"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          elif [ "$BATCH" = "all-light" ]; then
+            echo 'batches=["shells-ux","files-archives","editors-text","sys-utils","data-crypto"]' >> "$GITHUB_OUTPUT"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "batches=[\"${BATCH}\"]" >> "$GITHUB_OUTPUT"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build batch (${{ matrix.batch }})
+    needs: plan
+    if: needs.plan.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: ${{ fromJson(needs.plan.outputs.batches) }}
+    steps:
+      - name: Checkout kwuo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          docker image prune -af || true
+          df -h
+
+      - name: Resolve batch package list
+        id: pkgs
+        env:
+          BATCH: ${{ matrix.batch }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        run: |
+          set -euo pipefail
+          python3 - "$BATCH" "$FORCE_REBUILD" <<'PY'
+          import os, pathlib, sys, urllib.request
+
+          batch = sys.argv[1]
+          force = sys.argv[2].lower() == "true"
+
+          BATCHES = {
+              "shells-ux": ["zsh", "fish", "starship", "fzf", "zoxide", "bat", "eza", "fd", "ripgrep"],
+              "files-archives": ["unzip", "zip", "p7zip", "zstd", "bzip2", "rsync", "tree", "ncdu", "duf", "mc", "yazi"],
+              "editors-text": ["neovim", "micro", "less", "diffutils", "patch", "yq", "dos2unix"],
+              "networking": [
+                  "wget", "aria2", "dnsutils", "nmap", "netcat-openbsd", "socat",
+                  "traceroute", "mtr", "iproute2", "iperf3", "httpie", "sshpass", "mosh", "rclone",
+              ],
+              "git-buildtools": [
+                  "gh", "lazygit", "git-delta", "make", "cmake", "ninja",
+                  "pkg-config", "autoconf", "automake", "libtool", "gdb",
+              ],
+              "data-crypto": ["sqlite", "gnupg", "openssl-tool", "age", "pass", "qrencode", "exiftool"],
+              "sys-utils": ["btop", "fastfetch", "procps", "lsof", "strace", "file", "which", "cronie", "man"],
+              "langs-mid": ["ruby", "perl", "php", "lua54", "uv"],
+              "heavy-golang": ["golang"],
+              "heavy-bun": ["bun"],
+              "heavy-rust": ["rust"],
+              "heavy-clang": ["clang"],
+          }
+
+          assigned = BATCHES[batch]
+
+          # Cross-check against bootstrap/packages.txt (single source of truth)
+          allowed = {
+              line.strip()
+              for line in pathlib.Path("bootstrap/packages.txt").read_text(encoding="utf-8").splitlines()
+              if line.strip() and not line.strip().startswith("#")
+          }
+          assigned = [p for p in assigned if p in allowed]
+
+          live_pkgs = set()
+          index_url = f"{os.environ['APT_REPO_URL'].rstrip('/')}/dists/stable/main/binary-aarch64/Packages"
+          try:
+              with urllib.request.urlopen(index_url, timeout=30) as resp:
+                  for line in resp.read().decode("utf-8", errors="replace").splitlines():
+                      if line.startswith("Package: "):
+                          live_pkgs.add(line.split(": ", 1)[1].strip())
+              print(f"Loaded {len(live_pkgs)} package(s) from live APT index.")
+          except Exception as e:
+              print(f"::warning::Could not fetch live APT index ({e}); building full batch.")
+
+          if force:
+              to_build = assigned
+              skipped = []
+          else:
+              to_build = [p for p in assigned if p not in live_pkgs]
+              skipped = [p for p in assigned if p in live_pkgs]
+
+          print(f"Batch {batch}: to_build={to_build}, skipped={skipped}")
+          pathlib.Path("batch-packages.txt").write_text("\n".join(to_build) + ("\n" if to_build else ""), encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"count={len(to_build)}\n")
+          PY
+
+      - name: Checkout gh-pages for existing .deb seed cache
+        if: steps.pkgs.outputs.count != '0'
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: gh-pages-seed
+          fetch-depth: 1
+        continue-on-error: true
+
+      - name: Clone and patch termux-packages
+        if: steps.pkgs.outputs.count != '0'
+        run: |
+          REF="${{ inputs.termux_packages_ref }}"
+          mkdir -p termux-packages
+          git -C termux-packages init
+          git -C termux-packages remote add origin https://github.com/termux/termux-packages.git
+          git -C termux-packages fetch --depth=1 origin "${REF}"
+          git -C termux-packages checkout --detach FETCH_HEAD
+          echo "termux-packages commit: $(git -C termux-packages rev-parse HEAD)"
+          bash .github/scripts/patch_termux_packages.sh termux-packages "${PKG_NAME}" "${APT_REPO_URL}" "${KWUO_REPO_GPG}"
+
+      - name: Pre-seed output/ with live .deb files
+        if: steps.pkgs.outputs.count != '0'
+        run: |
+          mkdir -p termux-packages/output out/debs
+          if [ -d gh-pages-seed/apt/pool/main ]; then
+            cp -n gh-pages-seed/apt/pool/main/*.deb termux-packages/output/ || true
+            echo "Pre-seeded $(ls termux-packages/output/*.deb 2>/dev/null | wc -l) .deb(s) from gh-pages"
+            # Snapshot seeded filenames so we only upload newly built .debs
+            ls -1 termux-packages/output/*.deb 2>/dev/null | xargs -r -n1 basename | sort > /tmp/seeded-debs.txt
+          else
+            : > /tmp/seeded-debs.txt
+          fi
+
+      - name: Build missing packages in batch
+        if: steps.pkgs.outputs.count != '0'
+        run: |
+          set -uo pipefail
+          : > build-failures.txt
+          cd termux-packages
+          while IFS= read -r pkg; do
+            [ -z "$pkg" ] && continue
+            echo "=== Building ${pkg} ==="
+            if ! ./scripts/run-docker.sh env \
+              TERMUX_OUTPUT_DIR="/home/builder/termux-packages/output" \
+              ./build-package.sh -I -a "${ARCH}" "${pkg}"; then
+              echo "${pkg}" >> ../build-failures.txt
+              echo "::warning::Failed to build ${pkg}; recorded in build-failures.txt"
+            fi
+          done < ../batch-packages.txt
+
+          cd ..
+          for deb in termux-packages/output/*.deb; do
+            [ -f "$deb" ] || continue
+            base=$(basename "$deb")
+            if ! grep -Fxq "$base" /tmp/seeded-debs.txt; then
+              cp -f "$deb" out/debs/
+            fi
+          done
+          echo "Newly built .deb count: $(ls out/debs/*.deb 2>/dev/null | wc -l)"
+          if [ -s build-failures.txt ]; then
+            echo "=== Failures ==="
+            cat build-failures.txt
+          fi
+
+      - name: Upload built .deb artifact
+        if: always() && steps.pkgs.outputs.count != '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kwuo-debs-${{ matrix.batch }}
+          path: out/debs/*.deb
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload build-failures.txt
+        if: always() && steps.pkgs.outputs.count != '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-failures-${{ matrix.batch }}
+          path: build-failures.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  publish-repo:
+    name: Publish signed APT repo to gh-pages
+    needs: [plan, build]
+    if: always() && (needs.plan.outputs.should_build == 'false' || needs.build.result == 'success' || needs.build.result == 'failure')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout kwuo
+        uses: actions/checkout@v4
+
+      - name: Checkout current gh-pages
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: gh-pages
+          fetch-depth: 1
+
+      - name: Download batch .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: kwuo-debs-*
+          path: incoming-debs
+          merge-multiple: true
+        continue-on-error: true
+
+      - name: Merge, deduplicate (latest version only), and sign APT repo
+        env:
+          KWUO_GPG_PRIVATE_KEY: ${{ secrets.KWUO_GPG_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dpkg-dev apt-utils gnupg
+
+          POOL="gh-pages/apt/pool/main"
+          DISTS="gh-pages/apt/dists/stable"
+          BIN_DIR="${DISTS}/main/binary-${ARCH}"
+          mkdir -p "$POOL" "$BIN_DIR"
+
+          if [ -d incoming-debs ]; then
+            COUNT=$(find incoming-debs -name '*.deb' | wc -l)
+            echo "Copying ${COUNT} incoming .deb file(s) into ${POOL}"
+            find incoming-debs -name '*.deb' -exec cp -f {} "$POOL/" \;
+          fi
+
+          # Ensure public key matches repo
+          cp -f bootstrap/kwuo-repo.gpg gh-pages/apt/kwuo-repo.gpg
+
+          # Deduplicate by Package name, keeping only highest dpkg version
+          python3 - "$POOL" <<'PY'
+          import pathlib, subprocess, sys
+          from collections import defaultdict
+
+          pool = pathlib.Path(sys.argv[1])
+          by_pkg = defaultdict(list)
+
+          for deb in sorted(pool.glob("*.deb")):
+              pkg = subprocess.check_output(["dpkg-deb", "-f", str(deb), "Package"], text=True).strip()
+              ver = subprocess.check_output(["dpkg-deb", "-f", str(deb), "Version"], text=True).strip()
+              if not pkg or not ver:
+                  continue
+              by_pkg[pkg].append((ver, deb))
+
+          removed = 0
+          for pkg, entries in by_pkg.items():
+              if len(entries) <= 1:
+                  continue
+              best_ver, best_deb = entries[0]
+              for ver, deb in entries[1:]:
+                  res = subprocess.run(["dpkg", "--compare-versions", ver, "gt", best_ver])
+                  if res.returncode == 0:
+                      best_ver, best_deb = ver, deb
+              for ver, deb in entries:
+                  if deb != best_deb:
+                      print(f"Removing older {pkg} {ver} ({deb.name}); keeping {best_ver} ({best_deb.name})")
+                      deb.unlink()
+                      removed += 1
+
+          print(f"Kept {len(by_pkg)} unique package(s); removed {removed} older duplicate(s).")
+          PY
+
+          # Regenerate Packages and Packages.gz
+          (
+            cd gh-pages/apt
+            dpkg-scanpackages --multiversion pool/main /dev/null > "dists/stable/main/binary-${ARCH}/Packages"
+            gzip -9fk "dists/stable/main/binary-${ARCH}/Packages"
+          )
+
+          # Generate Release with exact existing metadata fields
+          (
+            cd "$DISTS"
+            rm -f Release Release.gpg InRelease
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="Kwuo" \
+              -o APT::FTPArchive::Release::Label="Kwuo" \
+              -o APT::FTPArchive::Release::Suite="stable" \
+              -o APT::FTPArchive::Release::Codename="stable" \
+              -o APT::FTPArchive::Release::Components="main" \
+              -o APT::FTPArchive::Release::Architectures="${ARCH}" \
+              -o APT::FTPArchive::Release::Description="Kwuo custom-prefix apt repository (dev.kwuo.app)" \
+              release . > Release.tmp
+            mv Release.tmp Release
+          )
+
+          # GPG sign Release -> Release.gpg and InRelease
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          chmod 700 "$GNUPGHOME"
+          printf '%s\n' "$KWUO_GPG_PRIVATE_KEY" | gpg --batch --import
+          gpg --batch --yes --armor --detach-sign -o "${DISTS}/Release.gpg" "${DISTS}/Release"
+          gpg --batch --yes --clearsign -o "${DISTS}/InRelease" "${DISTS}/Release"
+
+          # Verify signature against bootstrap/kwuo-repo.gpg
+          VERIFY_HOME="$(mktemp -d)"
+          chmod 700 "$VERIFY_HOME"
+          GNUPGHOME="$VERIFY_HOME" gpg --batch --import bootstrap/kwuo-repo.gpg
+          GNUPGHOME="$VERIFY_HOME" gpg --batch --verify "${DISTS}/InRelease"
+          rm -rf "$VERIFY_HOME"
+
+      - name: Size budget guard and summary
+        run: |
+          set -euo pipefail
+          TOTAL_MB=$(du -sm gh-pages/apt | awk '{print $1}')
+          PKG_COUNT=$(grep -c '^Package: ' gh-pages/apt/dists/stable/main/binary-${ARCH}/Packages || echo 0)
+
+          {
+            echo "### Kwuo APT Repository Summary"
+            echo "- **Packages indexed:** ${PKG_COUNT}"
+            echo "- **Total \`apt/\` size:** ${TOTAL_MB} MB (warn > ${SIZE_WARN_MB} MB, fail > ${SIZE_FAIL_MB} MB)"
+            echo ""
+            echo "#### Top 20 largest \`.deb\` files"
+            echo '```'
+            du -ah gh-pages/apt/pool/main/*.deb | sort -hr | head -n 20
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Total apt/ size: ${TOTAL_MB} MB (${PKG_COUNT} packages)"
+          if [ "$TOTAL_MB" -gt "$SIZE_FAIL_MB" ]; then
+            echo "::error::apt/ size (${TOTAL_MB} MB) exceeds hard limit (${SIZE_FAIL_MB} MB). Aborting push."
+            exit 1
+          elif [ "$TOTAL_MB" -gt "$SIZE_WARN_MB" ]; then
+            echo "::warning::apt/ size (${TOTAL_MB} MB) exceeds warning threshold (${SIZE_WARN_MB} MB)."
+          fi
+
+      - name: Force-push orphan commit to gh-pages (flat history)
+        run: |
+          set -euo pipefail
+          cd gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          touch .nojekyll
+          git checkout --orphan gh-pages-next
+          git add -A
+          git commit -m "apt: publish signed repository (${GITHUB_RUN_ID})"
+          git branch -D gh-pages
+          git branch -m gh-pages
+          git push --force origin gh-pages
