@@ -873,28 +873,36 @@ fun KwuoScreen(
                     dev.kwuo.sftp.config.SshCommandParser.parse(runningCommand)
                 }
                 if (sshProfile != null) {
-                    Text(
-                        text = "Files",
-                        color = palette.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
+                            .size(30.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { onOpenSftp(sshProfile) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
+                            .clickable { onOpenSftp(sshProfile) },
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_header_files),
+                            contentDescription = "Open SFTP files for SSH session",
+                            colorFilter = ColorFilter.tint(palette.accent),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                     Spacer(Modifier.width(4.dp))
                 }
-                Text(
-                    text = "Stop",
-                    color = palette.danger,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
+                        .size(30.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { onStopRunning() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                        .clickable { onStopRunning() },
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_stop),
+                        contentDescription = "Stop running command",
+                        colorFilter = ColorFilter.tint(palette.danger),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
 
