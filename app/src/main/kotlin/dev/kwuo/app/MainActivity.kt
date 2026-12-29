@@ -165,9 +165,23 @@ class MainActivity : ComponentActivity() {
                 val altScreenActive by altScreenFlow.collectAsState()
 
                 val bootstrapMgr = remember(svc) { svc?.bootstrapManager ?: BootstrapManager(this) }
+                var showSftp by remember { mutableStateOf(false) }
                 val showFullTerminal = manualFullScreen || (autoAltScreen && altScreenActive)
 
-                if (showFullTerminal) {
+                if (showSftp && svc != null) {
+                    SftpScreen(
+                        manager = svc.sftpManager,
+                        onClose = { showSftp = false },
+                        onInsertInChat = { quoted ->
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("kwuo-path", quoted))
+                        },
+                        onOpenTermCommand = { cmd ->
+                            showSftp = false
+                            svc.sendInput(cmd, addNewline = true)
+                        },
+                    )
+                } else if (showFullTerminal) {
                     val sharedSession = remember(svc, activeSessionId) {
                         svc?.getOrCreateActiveTerminalSession()
                     }
@@ -229,6 +243,12 @@ class MainActivity : ComponentActivity() {
                         onListBin = { svc?.listBin() ?: emptyList() },
                         onRestoreBin = { svc?.restoreFromBin(it) ?: false },
                         onChatTerminalResize = { cols, rows -> svc?.updateChatSize(cols, rows) },
+                        onOpenSftp = { profile ->
+                            if (profile != null) {
+                                svc?.sftpManager?.connectAndOpenTab(profile)
+                            }
+                            showSftp = true
+                        },
                     )
                 }
             }
@@ -290,6 +310,7 @@ fun KwuoScreen(
     onListBin: () -> List<File>,
     onRestoreBin: (File) -> Boolean,
     onChatTerminalResize: (Int, Int) -> Unit = { _, _ -> },
+    onOpenSftp: (dev.kwuo.sftp.model.ConnectionProfile?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -846,6 +867,22 @@ fun KwuoScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                val sshProfile = remember(runningCommand) {
+                    dev.kwuo.sftp.config.SshCommandParser.parse(runningCommand)
+                }
+                if (sshProfile != null) {
+                    Text(
+                        text = "Files",
+                        color = palette.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onOpenSftp(sshProfile) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
                 Text(
                     text = "Stop",
                     color = palette.danger,

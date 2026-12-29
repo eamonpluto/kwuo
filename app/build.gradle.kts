@@ -73,6 +73,10 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/DEPENDENCIES"
+            excludes += "/META-INF/LICENSE*"
+            excludes += "/META-INF/NOTICE*"
+            excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
         }
     }
 }
@@ -81,6 +85,7 @@ dependencies {
     implementation(project(":core-exec"))
     implementation(project(":core-session"))
     implementation(project(":core-catalog"))
+    implementation(project(":core-sftp"))
     implementation(project(":core-terminal:terminal-emulator"))
     implementation(project(":core-terminal:terminal-view"))
 

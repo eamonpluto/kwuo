@@ -6,6 +6,12 @@ This product includes software developed by the Termux project:
 - terminal-view (Apache License 2.0)
 https://github.com/termux/termux-app
 
+This product includes SSHJ (Apache License 2.0) for SSH/SFTP transport:
+https://github.com/hierynomus/sshj
+
+This product includes SLF4J (MIT License):
+https://www.slf4j.org/
+
 This product bundles DejaVu Sans Mono (Regular and Bold) from the DejaVu Fonts project
 under the Bitstream Vera / DejaVu Fonts License:
 https://dejavu-fonts.github.io/

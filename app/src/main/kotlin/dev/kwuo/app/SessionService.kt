@@ -971,6 +971,9 @@ class SessionService : Service() {
 
     override fun onDestroy() {
         wakeLock?.let { if (it.isHeld) it.release() }
+        if (::sftpManager.isInitialized) {
+            sftpManager.closeAll()
+        }
         runtimes.values.forEach { rt ->
             persistTab(rt)
             rt.destroy()

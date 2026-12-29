@@ -1,147 +1,164 @@
-# Kwuo v3.0 Spec — Release Readiness, Soak Testing & Power-User Polish
+# Kwuo Spec — First-Class SFTP Client
 
-> Supersedes the completed v2.0 spec. Kwuo's core architecture (persistent Apache 2.0 `TerminalSession`, `MarkSplitter`/`BlockAssembler`, Compose Chat cards with 256/TrueColor SGR, Room/FTS4, dynamic Chat PTY sizing, multi-line composer, and CI gates) is implemented. This spec tracks the remaining gaps required for a rock-solid public release.
-
----
-
-## 1. On-Device Soak Testing & Compatibility Matrix
-
-Run structured manual + scripted checks across real Android hardware (target minimum: 1 modern Pixel/AOSP device on Android 14–16, 1 aggressive-OEM device such as Samsung/Xiaomi/OnePlus, and 1 older device on Android 8–10).
-
-### 1.1 Full-Screen TUIs & Alt-Screen Transitions
-- **Apps to test:** `vim`/`vi`, `nano`, `less`, `htop`/`top`, `tmux` (with splits), `git log` pager, `ssh` into a Linux host running `vim`/`tmux`.
-- **Verify:**
-  - Auto-switch into `FullScreenTerminal` on `?1049h` and clean return to Chat on `?1049l`.
-  - No stray escape sequences leaked into Chat blocks after exiting a TUI.
-  - No duplicate shells spawned; `onDetach()` restores the headless `TerminalSessionClient` reliably.
-  - Dynamic PTY resize (`TIOCSWINSZ`) reflows cleanly when rotating the phone, toggling the soft IME, or switching between Chat and Full Terminal.
-  - Hardware keyboard shortcuts (`Ctrl+Shift+C`/`V`), volume-key `Ctrl`/`Alt` latching, and pinch-to-zoom font scaling work without hijacking system keys unexpectedly.
-
-### 1.2 Signal 9 (Phantom Process Killer & LMK)
-- **Scenarios:**
-  - Long-running command (`sleep 600`, `npm install`, `apt upgrade`) with screen off and battery saver enabled.
-  - Running >32 child processes inside `tmux`/build scripts on Android 12–16.
-- **Verify:**
-  - Foreground service + wake lock keep the session alive within OS limits.
-  - When killed with exit code `137`, `ExitCodeExplainer` displays the signal 9 card with actionable guidance (battery optimization exemption, Android developer options phantom process setting / `adb` tip).
-  - Room/FTS4 history and pinned blocks survive an abrupt process kill with zero corruption.
-
-### 1.3 API 28 Route A Execution Verification
-- Confirm `targetSdk = 28` executes binaries extracted into `filesDir/usr/bin` on Android 10–16 without `EACCES` / W^X denials.
-- Verify `bootstrap-aarch64.zip` fresh install, `pkg update`, `pkg install`, and Settings **Repair bootstrap** (confirming `$HOME` and `~/.kwuo/` are preserved while `filesDir/usr` is refreshed).
-- Confirm `lib/arm64-v8a/libtermux.so` passes 16 KB ELF page-size alignment on a 16 KB-page emulator/device.
-
-### 1.4 IME & OEM Edge Cases
-- Test with **Gboard**, **Samsung Keyboard**, and at least one third-party IME (e.g., FlorisBoard / Unexpected Keyboard).
-- Verify backspace, enter, arrow/Tab keys, multi-line paste, and secret (`echoOff`) input never leak text into IME suggestions/clipboard or history.
-- Verify background persistence under OEM battery managers (and link users to battery-optimization settings when killed).
+> Supersedes the previous v3.0 draft. Kwuo's core terminal-as-chat architecture (`SessionService`, persistent Apache 2.0 `TerminalSession`, `MarkSplitter`/`BlockAssembler`, Room/FTS4, multi-tab Chat + `FullScreenTerminal`) is shipped and stable. This spec defines Kwuo's **free, native, no-compromise SFTP client** designed around Kwuo's SSH-first workflow.
 
 ---
 
-## 2. Braille & Powerline Font Coverage
+## 1. Goals & Product Positioning
 
-Currently `app/src/main/res/font/` bundles **DejaVu Sans Mono** (Regular + Bold), which covers box-drawing (`U+2500..U+257F`, 128/128) and block elements (`U+2580..U+259F`, 32/32), but **lacks** Braille (`U+2800..U+28FF`) and Powerline (`U+E0A0..U+E0D4`).
-
-### 2.1 Requirements
-- Bundle a permissively licensed (OFL/Apache/MIT) compact monospace font—or subsetted fallback—that covers:
-  - **Box drawing:** `U+2500..U+257F`
-  - **Block elements:** `U+2580..U+259F`
-  - **Braille patterns:** `U+2800..U+28FF` (used by CLI spinners, charts, `btop`)
-  - **Powerline symbols:** `U+E0A0..U+E0D4` (used by prompts, `tmux` status bars, `lsd`/`eza`)
-- Keep total bundled font size reasonable (target **≤ 1.5 MB** combined; subset if needed, or offer an optional user-imported `.ttf` / `.otf` slot in Settings).
-- Candidates: **JetBrains Mono Nerd Font Mono** (subsetted), **Iosevka Term** (custom build), or **DejaVu Sans Mono + Symbols Nerd Font Mono** fallback.
-- Update `NOTICE` with the font's license and provenance.
-
-### 2.2 Acceptance Criteria
-- Spinners (e.g., `ora`, `rich`, `cargo`), `btop`-style Braille bars, and Powerline prompts render without tofu (`□`) in both Chat cards and `FullScreenTerminal`.
-- Glyph-coverage test script in CI verifies required Unicode ranges on the bundled `.ttf` file(s).
+1. **Free & complete — no paywalls.** Browsing, uploading, downloading, editing, permissions, and server-to-server transfers ship free under Apache-2.0.
+2. **Built for Kwuo's SSH workflow.** One tap from an active `ssh user@host` session (e.g. `Shell 1`) opens SFTP straight into that server—reusing `~/.ssh/config`, `~/.ssh/known_hosts`, and the user's keys.
+3. **Better than a bolted-on file manager.** Pair Kwuo's Chat + Term experience with a fast, multi-tab SFTP browser, reliable background transfer queue, inline file editor, and direct server-to-server streaming.
+4. **Hard rules (`AGENTS.md`).**
+   - Nothing runs or transfers without explicit user action.
+   - Never store, log, cache, or export hidden/secret input (passwords, key passphrases, 2FA/OTP codes).
+   - Shell-quote every remote path inserted into Chat or Term (POSIX single-quote escaping).
+   - Strict host-key verification by default—never auto-accept unknown or changed keys.
+   - Permissive licenses only (Apache-2.0 / MIT / BSD); document all new libraries in `NOTICE`.
 
 ---
 
-## 3. Power-User Customization
+## 2. Architecture
 
-### 3.1 Configurable Extra Keys Row
-- Allow users to customize the extra-keys toolbar in **both** `FullScreenTerminal` and Chat quick-keys row.
-- Persist layout as JSON in `KwuoPrefs` with sensible defaults and a **Reset to default** button.
-- Support:
-  - Reordering, adding, and removing keys (standard symbols, `ESC`, `TAB`, `CTRL`, `ALT`, `SHIFT`, `HOME`, `END`, `PGUP`, `PGDN`, arrows, `F1`–`F12`, `^C`, `^D`, `^Z`, `^L`).
-  - Two-row vs. single scrollable row toggle.
-  - Optional haptic click toggle on extra-key tap.
+### 2.1 New Module: `:core-sftp` (pure Kotlin/JVM)
+Keep SFTP protocol, connection pooling, SSH config parsing, and transfer queue logic out of `:app` so it can be unit-tested fast in CI without an emulator.
 
-### 3.2 Appearance & Editor Ergonomics
-- User-selectable font family (`Bundled Mono`, `System Mono`, or imported `.ttf`).
-- Independent font size sliders for **Chat cards** and **Full Terminal** (plus pinch-to-zoom sync).
-- Configurable theme presets (existing Dark/Light/Midnight/AMOLED) plus optional custom accent color.
-- Toggle for `auto-collapse` line threshold (currently fixed at `40` lines).
+```
+:core-sftp
+  ├── model/       RemoteEntry, ConnectionProfile, HostKeyPrompt, TransferTask, TransferState
+  ├── config/      SshConfigParser (~/.ssh/config), KnownHostsStore (~/.ssh/known_hosts),
+  │                SshCommandParser (extracts user/host/port/-i/-J from active `ssh ...`)
+  ├── client/      SftpClient interface + SftpClientFactory
+  │                (list, stat, lstat, readStream, writeStream, resume, mkdir, rename,
+  │                 copy, delete, chmod, symlink, readlink, realpath)
+  ├── transfer/    TransferQueue (concurrency cap, chunked streaming, pause/resume/cancel,
+  │                retry with backoff, server-to-server relay pipe, conflict policy)
+  └── util/        ShellQuote (POSIX-safe quoting), PathUtils, HumanSize
+```
 
-### 3.3 Shell & Session Defaults
-- Configurable default starting directory (`$HOME` vs. last session's `cwd` vs. custom path).
-- Toggle to confirm before closing a tab with an active running command.
-- Configurable scrollback buffer limit for `TerminalSession` (currently `4000` rows).
+### 2.2 Transport Engine Choice
+- **Primary engine (in-process):** **Apache MINA SSHD (`sshd-sftp`)** or **SSHJ (`com.hierynomus:sshj`)** — both Apache-2.0.
+  - Gives structured `readdir`/`stat`/byte-range streaming, real progress callbacks, mid-file resume, direct SAF `InputStream`/`OutputStream` piping (no temp file duplication), and server-to-server streaming.
+  - **Spike gate (before full UI work):** Verify `minSdk = 24` compatibility, APK size impact, R8/ProGuard rules, Ed25519 + ECDSA + RSA + `curve25519-sha256` support, and keyboard-interactive / passphrase auth on a real Android device.
+- **Why not scrape bootstrap `sftp`?** Subprocess scraping breaks on banners, locales, special filenames, lacks reliable byte progress/resume, and forces temp copies for Android `content://` URIs.
+- **Future optional bridge:** Reuse bootstrap `ssh` for exotic `ProxyCommand` directives that an in-process JVM client cannot execute directly.
 
----
-
-## 4. Signed Public Releases & Distribution
-
-### 4.1 Human-Owned Prerequisites
-Confirm and record before cutting a public beta tag:
-- App name clearance and trademark check.
-- Open-source licence decision (repo `LICENSE` + third-party `NOTICE`).
-- Final `applicationId` (currently `dev.kwuo.app`).
-- Release keystore generation, offline backup, and GitHub Actions secrets (`KWUO_KEYSTORE_BASE64`, `KWUO_KEYSTORE_PASS`, `KWUO_KEY_ALIAS`, `KWUO_KEY_PASS`).
-- Google/OEM developer verification if distributing outside direct sideload.
-
-### 4.2 Release Pipeline (`release-apk.yml`)
-- Trigger on semver tag push (`v*`).
-- Gate release publication on:
-  - `:core-session:test`
-  - `:core-catalog:test`
-  - `:core-terminal:terminal-emulator:testDebugUnitTest`
-  - `:app:lintRelease`
-  - `lib/arm64-v8a/libtermux.so` present and 16 KB ELF aligned
-  - `apksigner verify` confirming v2/v3 signatures on the release APK
-- Publish GitHub Release with:
-  - Signed APK + `SHA256SUMS.txt`
-  - Release notes summarizing changes and known issues
-  - Matching `bootstrap-aarch64.zip` URL/version pin
-
-### 4.3 Distribution Channels
-- **GitHub Releases** (primary direct download).
-- **Obtainium** config JSON / README instructions for automatic update tracking.
-- **F-Droid / IzzyOnDroid** evaluation (requires reproducible builds and Route A / `targetSdk` policy review).
+### 2.3 Integration with Existing Kwuo Modules
+- **`SessionService` (foreground service):** Owns active `SftpConnectionPool` and `TransferQueue` alongside `SessionRuntime`. Uses the existing foreground notification + wake lock so large transfers survive screen-off and app switching.
+- **Room (`KwuoDatabase`):** Persist **non-secret** metadata only:
+  - `sftp_connections` (id, label, host, port, username, authType, keyPath, initialPath, lastUsedAtMs) — **never** passwords, passphrases, or OTPs.
+  - `sftp_transfers` (id, direction, sourceLabel, sourcePath, destLabel, destPath, totalBytes, transferredBytes, state, error, updatedAtMs) — powers queue recovery/history.
+  - Add proper Room `Migration` from v1 → v2 (do not wipe user chat history).
+- **Android Keystore (`EncryptedSharedPreferences` or direct Keystore AEAD):** Optional, user-controlled vault **only** if a user explicitly opts to remember a connection credential. Off by default; never backed up (`allowBackup="false"`).
+- **SAF (`ActivityResultContracts.OpenMultipleDocuments` / `OpenDocumentTree`):** Stream uploads directly from `ContentResolver.openInputStream(uri)` and downloads directly into the chosen folder via `DocumentFile` / `openOutputStream(uri)`.
 
 ---
 
-## 5. Additional High-Value Improvements
+## 3. Seamless Kwuo UX & Design
 
-### 5.1 Security & Privacy Hardening
-- Verify `FLAG_SECURE` option (user toggle) to prevent terminal output from appearing in Android recents screenshots.
-- Audit all exported components in `AndroidManifest.xml` (ensure no unintended exported services/receivers).
-- Add automated unit tests verifying secret (`echoOff`) inputs are never written to Room, FTS4, logs, or Markdown export.
+Match Kwuo's existing **Chat (light/themed cards)** and **Term (full-screen dark)** design language:
 
-### 5.2 Backup, Export & Restore
-- Export/import app settings (theme, extra-keys layout, font size, toggles) as JSON.
-- Quick backup helper for `$HOME` dotfiles (`.bashrc`, `.gitconfig`, `.ssh/config` — excluding private keys by default with an explicit warning).
+### 3.1 Entry Points
+1. **Active SSH session shortcut (hero flow):** When `SessionRuntime.runningCommand` matches `ssh ...`, `SshCommandParser` extracts `user`, `host`, `-p port`, `-i key`, and `-J jump` (without running anything). A **`Files`** button appears in the running-command banner / tab bar—one tap opens SFTP directly to that host.
+2. **Header action:** Add **`Files`** entry alongside `Term`, `Search`, `Bin`, `Settings` (or inside a compact overflow menu on narrow screens so header touch targets stay ≥ `48dp`).
+3. **Saved / Recent connections & `$HOME`:** Connection drawer listing `~/.ssh/config` hosts, recent SSH hosts from session history, saved profiles, and a **Local (`$HOME` / SAF)** tab.
 
-### 5.3 Storage & SAF Integration
-- In-app action to pick/attach files from Android's Storage Access Framework (`OpenDocument`) and copy or pass their path cleanly into the composer (shell-quoted).
-- Clear cache / storage usage breakdown in Settings (`filesDir/usr`, `$HOME`, Room DB, `~/.kwuo/bin`).
+### 3.2 Multi-Tab SFTP Browser
+- **Tab strip** matching Kwuo's `Shell 1` tabs (`prod-api`, `staging`, `Local`, `+`). Each tab keeps its own path, scroll position, selection, and connection state.
+- **Top bar:** Back/Up, tappable breadcrumb path segments, refresh, view/sort menu (Name, Size, Modified, Type; Folders first; Show dotfiles), inline filter/search box.
+- **Row layout:** File/folder/symlink icon (with target indicator for symlinks), filename, POSIX mode (`-rw-r--r--` / `drwxr-xr-x`), human-readable size, modified timestamp, and selection checkbox/ripple.
+- **Multi-select contextual bar (no clutter):**
+  - **Download** (to picked SAF folder or `Downloads/Kwuo`)
+  - **Upload** (multi-file SAF picker, folder upload, or pick from `$HOME`)
+  - **Transfer to…** (send directly to another open SFTP tab — server-to-server)
+  - **Copy / Move** (within the same host or across tabs)
+  - **Rename** / **Duplicate**
+  - **Copy path** (raw path) & **Insert in Chat** (shell-quoted into active session composer)
+  - **Permissions (`chmod`)** (owner/group/other checkboxes + octal input, optional recursive for folders)
+  - **New folder / New file**
+  - **Delete** (guarded by a warm-beige confirmation card matching Kwuo's prompt cards)
 
-### 5.4 Accessibility (TalkBack & Contrast)
-- Audit all icon-only buttons, tab close buttons, and extra-key chips for clear `contentDescription` strings.
-- Ensure minimum `48dp` touch targets on header actions, composer toggle, and block action bars.
-- Verify WCAG contrast ratios for ANSI colors across all 4 built-in themes (especially Light mode yellow/cyan).
+### 3.3 Kwuo-Native Host Key & Auth Cards
+Reuse Kwuo's existing visual pattern for interactive SSH prompts:
+- **Unknown host key:** Warm confirmation card showing host, algorithm (`ED25519`/`ECDSA`/`RSA`), SHA256 fingerprint, and clear **`Trust & Connect`** / **`Cancel`** buttons. Writes to `~/.ssh/known_hosts` only on explicit trust.
+- **Changed host key:** High-visibility red warning card showing expected vs. received fingerprint. Connection blocked by default; never silently overwritten.
+- **Password / Key passphrase / 2FA prompt:** Masked input field (`PasswordVisualTransformation` + `KeyboardType.Password` + disabled IME suggestions/personalized learning). Cleared from memory immediately after auth attempt. Never persisted or logged.
 
-### 5.5 Diagnostics & Opt-In Update Check
-- Local-only **Diagnostics sheet** in Settings: app version, ABI, bootstrap status/version, PTY native load state, page size (4 KB vs. 16 KB), and copyable bug-report snippet (no secrets or command history).
-- Optional, user-triggered **Check for updates** button querying the GitHub Releases API (no background telemetry).
+### 3.4 Built-In File Viewer & Quick Editor
+- Tap any reasonably sized text file (e.g. `nginx.conf`, `.env`, `docker-compose.yml`, logs) to open it in-app.
+- Features: monospace font (reusing Kwuo's bundled font), line numbers, word-wrap toggle, find-in-file, dirty-state indicator, **Save** with `mtime` conflict check (warns if the file changed on the server while editing), and **`Open larger file externally`** fallback.
+- For logs, a one-tap **`Tail in Term`** action sends `tail -f 'quoted-path'` into the linked SSH session (user-triggered).
+- Binary/image files show metadata preview (size, MIME guess, permissions) with **Download** / **Share via temp cache** (auto-cleaned).
+- Respects `FLAG_SECURE` when enabled.
+
+### 3.5 Resilient Transfer Queue Sheet
+Accessible from a floating/toolbar progress pill whenever transfers are active or recent:
+- Shows direction icon (`↑` upload, `↓` download, `⇄` server-to-server), filename, progress bar, speed (`MB/s`), ETA, and transferred/total bytes.
+- Controls: **Pause**, **Resume** (using byte-offset resume where supported), **Cancel**, **Retry**, **Clear finished**.
+- **Conflict resolution:** Prompt once with `Overwrite`, `Skip`, `Keep both (rename)`, plus optional `Apply to remaining`.
+- **Optional Chat receipt:** When a transfer initiated from an SSH tab finishes, show a subtle status note in the session (e.g., `Uploaded app.jar → /var/www/app.jar (12.4 MB)`) with `Copy path` / `Open in Term` actions.
+
+### 3.6 Terminal & Chat Synergy
+- **`Open Term here`:** From any remote directory, sends `cd 'quoted-path'` into the linked SSH session tab (only when user taps).
+- **`Insert path`:** Multi-select files → insert shell-quoted paths directly into the Chat composer.
+- **Drag-free simplicity:** From any `Local` or SAF file, `Upload to <active-ssh-host>` in two taps.
+- **Zero interference with live TUIs:** SFTP runs on its own SSH transport channel/connection so browsing files never corrupts an active `vim`, `tmux`, or OpenCode session in `FullScreenTerminal`.
 
 ---
 
-## 6. Exit Criteria for Public Beta (`v0.1.0-beta`)
+## 4. Security & Reliability Requirements
 
-- [ ] Soak test matrix (§1) completed on ≥2 physical devices with critical bugs resolved.
-- [ ] Braille and Powerline glyphs (§2) render cleanly with updated `NOTICE`.
-- [ ] Extra-keys customization (§3.1) persisted and resettable.
-- [ ] Signed APK built by `release-apk.yml`, verified with `apksigner verify`, and published with `SHA256SUMS.txt` (§4).
-- [ ] Accessibility and manifest/secret-leak audits (§5.1, §5.4) complete.
+| Area | Requirement |
+|---|---|
+| Host keys | Enforce `~/.ssh/known_hosts`; SHA256 fingerprint confirmation card on first connect; hard block on key mismatch. |
+| Secrets | Passwords, passphrases, and OTPs live only in transient char arrays/buffers, cleared after auth; never written to Room, FTS4, logs, or exports. |
+| Path handling | Strict POSIX single-quote escaping (`ShellQuote`) for every path passed to Chat/Term; reject/sanitize path traversal on local download destinations. |
+| Permissions | No `MANAGE_EXTERNAL_STORAGE` required; use SAF (`OpenDocumentTree` / `OpenMultipleDocuments`) + app-private `$HOME`. |
+| Backgrounding | Run transfers inside `SessionService` foreground service with clear notification progress and cancel action. |
+| Concurrency | Default 2 concurrent file transfers per host (configurable 1–4); keep directory listing snappy on a dedicated control/SFTP channel. |
+| Symlinks | Use `lstat` vs. `stat` so broken symlinks never crash listings; clearly distinguish symlink delete (unlinks link, not target). |
+| Error UX | Actionable messages for `EACCES` (permission denied), `ENOSPC` (disk full), auth failure, host-key mismatch, timeout, and dropped connection (with one-tap **Reconnect**). |
+| Accessibility | Minimum `48dp` touch targets, TalkBack `contentDescription` on all icon buttons/row states, WCAG-safe contrast across Light/Dark/Midnight/AMOLED themes. |
+
+---
+
+## 5. Phased Implementation Plan
+
+### Phase 1 — Transport Spike & `:core-sftp` Foundation
+- [ ] Add `:core-sftp` module to `settings.gradle.kts`.
+- [ ] Evaluate and select Apache-2.0 SSH/SFTP library (`sshd-sftp` vs. `sshj`) on `minSdk = 24`, Ed25519/RSA/ECDSA, R8, and APK size; update `NOTICE`.
+- [ ] Implement `SshCommandParser`, `SshConfigParser`, `KnownHostsStore`, and `ShellQuote` with JVM unit tests.
+- [ ] Implement `SftpClient` interface + real-server integration test (list, stat, upload, download, resume, rename, chmod, delete, symlink).
+
+### Phase 2 — MVP Browser + Upload/Download (Free & Usable)
+- [ ] Add `Files` entry point in Kwuo header + one-tap **`Files`** shortcut on active `ssh ...` sessions.
+- [ ] Implement `SftpConnectionPool` inside `SessionService`.
+- [ ] Build Compose multi-tab SFTP browser: breadcrumb nav, sort/filter/dotfiles, pull-to-refresh, symlink badges, POSIX permissions.
+- [ ] Wire Kwuo-native host-key confirmation card and secret-safe auth dialog.
+- [ ] Implement single & multi-file **Download** and **Upload** via SAF + `$HOME` picker, with `SessionService` notification progress.
+
+### Phase 3 — Power Features & Polish
+- [ ] Multi-select action bar: Copy, Move, Rename, Duplicate, Delete confirmation, `chmod` editor, New folder/file, Copy path, Insert path in Chat, Open Term here.
+- [ ] Resilient `TransferQueue` sheet with pause/resume (byte offset), retry, conflict dialog, speed/ETA.
+- [ ] Direct **server-to-server streaming** between two open SFTP tabs.
+- [ ] Built-in text viewer/editor with line numbers, find, save with `mtime` conflict check, and `Tail in Term`.
+- [ ] Room v1 → v2 migration for `sftp_connections` and `sftp_transfers` (non-secret metadata only).
+
+### Phase 4 — Hardening & Ship
+- [ ] Device testing across Android 8–16: OpenSSH servers, Daytona/cloud SSH hosts, large files (>1 GB), flaky mobile networks, screen-off transfers, weird filenames (spaces, Unicode, quotes, newlines).
+- [ ] Secret-leak audit (unit test asserting auth inputs never hit Room, logs, or exports).
+- [ ] TalkBack & contrast pass across all 4 Kwuo themes.
+- [ ] Update `README.md`, screenshots, and release notes highlighting **free built-in SFTP**.
+
+---
+
+## 6. Acceptance Criteria (Done When)
+
+- [ ] One tap from an active `ssh user@host` session opens SFTP on that host without re-entering host/user/port/key.
+- [ ] Unknown and changed host keys show clear SHA256 fingerprint cards and never silently connect.
+- [ ] Multi-file upload/download via SAF works cleanly on large files with screen off and live notification progress, with pause/resume/cancel.
+- [ ] Server-to-server transfer streams directly between two open SFTP tabs without duplicating the full file on phone storage.
+- [ ] Editing and saving a remote text file warns if modified concurrently on the server.
+- [ ] `Insert path in Chat` and `Open Term here` properly shell-quote filenames containing spaces, quotes, `$`, or Unicode.
+- [ ] Automated tests confirm zero secrets are persisted or logged.
+- [ ] All SFTP features ship free under Apache-2.0 with updated `NOTICE`.
