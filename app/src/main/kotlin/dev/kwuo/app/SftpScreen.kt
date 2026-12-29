@@ -147,12 +147,13 @@ fun SftpScreen(
         return
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.fillMaxSize(),
     ) {
-        // Header bar
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Header bar
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 1.dp,
@@ -484,6 +485,7 @@ fun SftpScreen(
                 }
             }
         }
+    }
     }
 
     // --- Dialogs & Kwuo-native verification/auth cards ---
@@ -932,8 +934,13 @@ private fun SftpEditorView(
     val verticalScroll = rememberScrollState()
     val horizontalScroll = rememberScrollState()
 
-    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 1.dp) {
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 1.dp) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
@@ -1135,6 +1142,7 @@ private fun SftpEditorView(
                 },
             )
         }
+    }
     }
     if (showDiscardDialog) {
         AlertDialog(

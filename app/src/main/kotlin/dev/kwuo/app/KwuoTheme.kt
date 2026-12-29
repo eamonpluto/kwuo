@@ -120,9 +120,15 @@ object KwuoThemes {
                 surfaceVariant = p.surfaceAlt,
                 primary = p.userBubble,
                 onPrimary = p.userBubbleText,
+                primaryContainer = p.userBubble.copy(alpha = 0.14f),
+                onPrimaryContainer = p.accent,
+                secondaryContainer = p.surfaceAlt,
+                onSecondaryContainer = p.textPrimary,
                 onBackground = p.textPrimary,
                 onSurface = p.textPrimary,
                 onSurfaceVariant = p.textMuted,
+                outline = p.textMuted.copy(alpha = 0.25f),
+                outlineVariant = p.textMuted.copy(alpha = 0.14f),
                 error = p.danger,
             )
         } else {
@@ -132,9 +138,15 @@ object KwuoThemes {
                 surfaceVariant = p.surfaceAlt,
                 primary = p.userBubble,
                 onPrimary = p.userBubbleText,
+                primaryContainer = p.userBubble.copy(alpha = 0.22f),
+                onPrimaryContainer = p.accent,
+                secondaryContainer = p.surfaceAlt,
+                onSecondaryContainer = p.textPrimary,
                 onBackground = p.textPrimary,
                 onSurface = p.textPrimary,
                 onSurfaceVariant = p.textMuted,
+                outline = p.textMuted.copy(alpha = 0.28f),
+                outlineVariant = p.textMuted.copy(alpha = 0.16f),
                 error = p.danger,
             )
         }

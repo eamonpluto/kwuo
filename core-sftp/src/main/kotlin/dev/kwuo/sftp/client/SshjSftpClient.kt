@@ -10,6 +10,7 @@ import dev.kwuo.sftp.model.RemoteEntry
 import dev.kwuo.sftp.model.RemoteEntryType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import net.schmizz.sshj.DefaultConfig
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.common.Buffer
 import net.schmizz.sshj.sftp.FileMode
@@ -63,7 +64,7 @@ class SshjSftpClient(
 
     suspend fun connect() = withContext(Dispatchers.IO) {
         close()
-        val client = SSHClient()
+        val client = SSHClient(buildSafeConfig())
         client.connectTimeout = 15_000
         client.timeout = 30_000
 
@@ -441,5 +442,30 @@ class SshjSftpClient(
 
     companion object {
         private const val STREAM_CHUNK_BYTES = 64 * 1024
+
+        /**
+         * Android ships a stripped system BouncyCastle ("BC") provider that lacks X25519,
+         * causing SSHJ's curve25519 KEX to throw "no such algorithm: X25519 for provider BC".
+         * Probe at runtime and fall back cleanly to ECDH/DH KEX when unavailable.
+         */
+        internal fun buildSafeConfig(): DefaultConfig {
+            val config = DefaultConfig()
+            val hasX25519 = try {
+                javax.crypto.KeyAgreement.getInstance("X25519", "BC")
+                true
+            } catch (_: Throwable) {
+                false
+            }
+            if (!hasX25519) {
+                val safeKex = config.keyExchangeFactories.filterNot { factory ->
+                    factory.name.contains("curve25519", ignoreCase = true) ||
+                        factory.name.contains("x25519", ignoreCase = true)
+                }
+                if (safeKex.isNotEmpty()) {
+                    config.keyExchangeFactories = safeKex
+                }
+            }
+            return config
+        }
     }
 }
