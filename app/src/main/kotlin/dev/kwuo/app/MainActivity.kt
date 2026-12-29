@@ -639,19 +639,21 @@ fun KwuoScreen(
                     )
                 }
             }
-            HeaderIconAction("Term", palette) { onOpenFullTerminal() }
+            HeaderIconAction(R.drawable.ic_header_files, "Files (SFTP)", palette) { onOpenSftp(null) }
             Spacer(Modifier.width(6.dp))
-            HeaderIconAction("Search", palette) {
+            HeaderIconAction(R.drawable.ic_header_term, "Full terminal", palette) { onOpenFullTerminal() }
+            Spacer(Modifier.width(6.dp))
+            HeaderIconAction(R.drawable.ic_header_search, "Search history", palette) {
                 showSearch = !showSearch
                 if (!showSearch) searchQuery = ""
             }
             Spacer(Modifier.width(6.dp))
-            HeaderIconAction("Bin", palette) {
+            HeaderIconAction(R.drawable.ic_header_bin, "Bin", palette) {
                 binItems = onListBin()
                 showBin = true
             }
             Spacer(Modifier.width(6.dp))
-            HeaderIconAction("Settings", palette) { showSettings = true }
+            HeaderIconAction(R.drawable.ic_header_settings, "Settings", palette) { showSettings = true }
         }
 
         // Session windows / tabs strip
@@ -1548,18 +1550,27 @@ fun KwuoScreen(
 }
 
 @Composable
-private fun HeaderIconAction(label: String, palette: KwuoPalette, onClick: () -> Unit) {
-    Text(
-        text = label,
-        color = palette.textMuted,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Medium,
+private fun HeaderIconAction(
+    @androidx.annotation.DrawableRes iconRes: Int,
+    contentDescription: String,
+    palette: KwuoPalette,
+    onClick: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
+            .size(34.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(palette.surface)
-            .clickable { onClick() }
-            .padding(horizontal = 9.dp, vertical = 5.dp),
-    )
+            .clickable { onClick() },
+    ) {
+        Image(
+            painter = painterResource(iconRes),
+            contentDescription = contentDescription,
+            colorFilter = ColorFilter.tint(palette.textMuted),
+            modifier = Modifier.size(18.dp),
+        )
+    }
 }
 
 @Composable
