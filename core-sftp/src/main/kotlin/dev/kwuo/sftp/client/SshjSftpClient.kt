@@ -20,6 +20,7 @@ import net.schmizz.sshj.sftp.SFTPClient
 import net.schmizz.sshj.transport.verification.HostKeyVerifier
 import net.schmizz.sshj.userauth.keyprovider.KeyProvider
 import net.schmizz.sshj.userauth.method.AuthKeyboardInteractive
+import net.schmizz.sshj.userauth.method.AuthNone
 import net.schmizz.sshj.userauth.method.ChallengeResponseProvider
 import net.schmizz.sshj.userauth.password.PasswordFinder
 import net.schmizz.sshj.userauth.password.Resource
@@ -59,12 +60,16 @@ class SshjSftpClient(
     private var ssh: SSHClient? = null
     private var sftp: SFTPClient? = null
 
+    /** True if the active session authenticated via SSH "none" auth (e.g. token-in-username hosts). */
+    var authenticatedWithNone: Boolean = false
+        private set
+
     override val isConnected: Boolean
         get() = ssh?.isConnected == true && ssh?.isAuthenticated == true && sftp != null
 
     suspend fun connect() = withContext(Dispatchers.IO) {
         close()
-        val client = SSHClient(buildSafeConfig())
+        val client = SSHClient(DefaultConfig())
         client.connectTimeout = 15_000
         client.timeout = 30_000
 
@@ -134,6 +139,14 @@ class SshjSftpClient(
     }
 
     private fun authenticate(client: SSHClient, user: String) {
+        authenticatedWithNone = false
+        // 0. Try SSH "none" auth first (matches OpenSSH; supports token-in-username hosts).
+        runCatching { client.auth(user, AuthNone()) }
+        if (client.isAuthenticated) {
+            authenticatedWithNone = true
+            return
+        }
+
         // 1. Try explicit keyPath or standard keys in ~/.ssh/
         val keyFiles = buildKeyCandidates()
         if (keyFiles.isNotEmpty()) {
@@ -442,30 +455,5 @@ class SshjSftpClient(
 
     companion object {
         private const val STREAM_CHUNK_BYTES = 64 * 1024
-
-        /**
-         * Android ships a stripped system BouncyCastle ("BC") provider that lacks X25519,
-         * causing SSHJ's curve25519 KEX to throw "no such algorithm: X25519 for provider BC".
-         * Probe at runtime and fall back cleanly to ECDH/DH KEX when unavailable.
-         */
-        internal fun buildSafeConfig(): DefaultConfig {
-            val config = DefaultConfig()
-            val hasX25519 = try {
-                javax.crypto.KeyAgreement.getInstance("X25519", "BC")
-                true
-            } catch (_: Throwable) {
-                false
-            }
-            if (!hasX25519) {
-                val safeKex = config.keyExchangeFactories.filterNot { factory ->
-                    factory.name.contains("curve25519", ignoreCase = true) ||
-                        factory.name.contains("x25519", ignoreCase = true)
-                }
-                if (safeKex.isNotEmpty()) {
-                    config.keyExchangeFactories = safeKex
-                }
-            }
-            return config
-        }
     }
 }

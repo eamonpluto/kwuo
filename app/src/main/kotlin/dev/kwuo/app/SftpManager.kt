@@ -135,9 +135,9 @@ class SftpManager(context: Context) {
                             id = task.id,
                             direction = task.direction.name,
                             fileName = task.fileName,
-                            sourceLabel = task.sourceLabel,
+                            sourceLabel = redactTokenLabel(task.sourceLabel),
                             sourcePath = task.sourcePath,
-                            destLabel = task.destLabel,
+                            destLabel = redactTokenLabel(task.destLabel),
                             destPath = task.destPath,
                             totalBytes = task.totalBytes,
                             transferredBytes = task.transferredBytes,
@@ -347,25 +347,29 @@ class SftpManager(context: Context) {
                 val entries = client.list(resolvedPath)
                 clients[tabId] = client
 
-                // Persist non-secret connection metadata
-                val now = System.currentTimeMillis()
-                runCatching {
-                    dao.upsertSftpConnection(
-                        SftpConnectionEntity(
-                            id = profile.id,
-                            label = profile.label,
-                            host = profile.host,
-                            port = profile.port,
-                            username = profile.username,
-                            authType = profile.authType.name,
-                            keyPath = profile.keyPath,
-                            initialPath = resolvedPath,
-                            jumpHost = profile.jumpHost,
-                            lastUsedAtMs = now,
+                // Persist non-secret connection metadata. Never store sessions that
+                // authenticated via SSH "none" auth or look like a token-in-username.
+                val isSecretUsername = client.authenticatedWithNone || isLikelyTokenUsername(profile.username)
+                if (!isSecretUsername) {
+                    val now = System.currentTimeMillis()
+                    runCatching {
+                        dao.upsertSftpConnection(
+                            SftpConnectionEntity(
+                                id = profile.id,
+                                label = profile.label,
+                                host = profile.host,
+                                port = profile.port,
+                                username = profile.username,
+                                authType = profile.authType.name,
+                                keyPath = profile.keyPath,
+                                initialPath = resolvedPath,
+                                jumpHost = profile.jumpHost,
+                                lastUsedAtMs = now,
+                            )
                         )
-                    )
+                    }
+                    refreshConnections()
                 }
-                refreshConnections()
 
                 updateTab(tabId) {
                     it.copy(
@@ -872,6 +876,25 @@ class SftpManager(context: Context) {
                 "Could not resolve hostname"
             msg.isNotBlank() -> msg
             else -> t::class.simpleName ?: "Unknown SFTP error"
+        }
+    }
+
+    private fun isLikelyTokenUsername(username: String): Boolean {
+        if (username.length < 20) return false
+        if (username.any { it.isWhitespace() }) return false
+        val hasLetter = username.any { it.isLetter() }
+        val hasDigit = username.any { it.isDigit() }
+        return hasLetter && hasDigit
+    }
+
+    private fun redactTokenLabel(label: String): String {
+        val at = label.lastIndexOf('@')
+        if (at <= 0) return label
+        val user = label.substring(0, at)
+        return if (isLikelyTokenUsername(user)) {
+            "***@${label.substring(at + 1)}"
+        } else {
+            label
         }
     }
 }

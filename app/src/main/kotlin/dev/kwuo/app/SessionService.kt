@@ -426,13 +426,19 @@ class SessionService : Service() {
             val session = terminalSession
             if (session != null && session.isRunning) {
                 val now = System.currentTimeMillis()
-                val cmdHead = runningCommand?.trim()?.split(Regex("\\s+"))?.firstOrNull()
+                val cmdHead = runningCommand?.trim()?.split(Regex("\\s+"))?.firstOrNull()?.substringAfterLast('/')
                 if (cmdHead == "ssh" && now - lastInterruptMs < 3000L) {
                     // SSH puts the PTY in raw mode, so Ctrl-C is forwarded remotely.
                     // Send OpenSSH's escape sequence (~.) to disconnect while keeping the local shell alive.
                     lastInterruptMs = 0L
                     val escape = "\r~.\r".toByteArray(Charsets.US_ASCII)
                     session.write(escape, 0, escape.size)
+                } else if (cmdHead == "sftp" && now - lastInterruptMs < 3000L) {
+                    // OpenSSH sftp ignores Ctrl-C and just prints another sftp> prompt.
+                    // Send "bye" to cleanly disconnect while keeping the local shell alive.
+                    lastInterruptMs = 0L
+                    val quit = "bye\n".toByteArray(Charsets.US_ASCII)
+                    session.write(quit, 0, quit.size)
                 } else {
                     lastInterruptMs = now
                     // Send Ctrl-C (ETX) to PTY line discipline first, preserving the persistent shell.

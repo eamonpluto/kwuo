@@ -19,7 +19,7 @@ object SshCommandParser {
     // Flags that take a separate value token (OpenSSH ssh(1))
     private val VALUE_FLAGS = setOf(
         "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L",
-        "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w",
+        "-l", "-m", "-O", "-o", "-P", "-p", "-Q", "-R", "-S", "-W", "-w",
     )
 
     fun isSshCommand(command: String?): Boolean = parse(command) != null
@@ -36,7 +36,7 @@ object SshCommandParser {
         }
         if (startIdx >= tokens.size) return null
         val exe = tokens[startIdx].substringAfterLast('/')
-        if (exe != "ssh") return null
+        if (exe != "ssh" && exe != "sftp") return null
 
         var port = 22
         var userFlag: String? = null
@@ -61,7 +61,7 @@ object SshCommandParser {
                         tokens.getOrNull(i)
                     }
                     when (flag) {
-                        "-p" -> value?.toIntOrNull()?.takeIf { it in 1..65535 }?.let { port = it }
+                        "-p", "-P" -> value?.toIntOrNull()?.takeIf { it in 1..65535 }?.let { port = it }
                         "-l" -> userFlag = value?.takeIf { it.isNotBlank() }
                         "-i" -> keyPath = value?.takeIf { it.isNotBlank() }
                         "-J" -> jumpHost = value?.takeIf { it.isNotBlank() }
