@@ -1,0 +1,120 @@
+# Kwuo Top-100 CLI Packages (Termux package names, aarch64)
+# Single source of truth for incremental custom-prefix APT builds.
+
+# --- Core / Already Built (23) ---
+bash
+coreutils
+termux-keyring
+termux-tools
+apt
+dash
+findutils
+grep
+sed
+gawk
+tar
+gzip
+xz-utils
+curl
+openssh
+git
+tmux
+python
+nano
+vim
+nodejs-lts
+htop
+jq
+
+# --- Shells & Terminal UX (9) ---
+zsh
+fish
+starship
+fzf
+zoxide
+bat
+eza
+fd
+ripgrep
+
+# --- File Management & Archives (11) ---
+unzip
+zip
+p7zip
+zstd
+bzip2
+rsync
+tree
+ncdu
+duf
+mc
+yazi
+
+# --- Editors & Text Processing (7) ---
+neovim
+micro
+less
+diffutils
+patch
+yq
+dos2unix
+
+# --- Networking & Diagnostics (14) ---
+wget
+aria2
+dnsutils
+nmap
+netcat-openbsd
+socat
+traceroute
+mtr
+iproute2
+iperf3
+httpie
+sshpass
+mosh
+rclone
+
+# --- Git & Developer Tools (12) ---
+gh
+lazygit
+git-delta
+make
+cmake
+ninja
+pkg-config
+autoconf
+automake
+libtool
+clang
+gdb
+
+# --- Languages, Runtimes & Package Managers (8) ---
+golang
+rust
+ruby
+perl
+php
+lua54
+uv
+bun
+
+# --- Data, Databases & Encryption (7) ---
+sqlite
+gnupg
+openssl-tool
+age
+pass
+qrencode
+exiftool
+
+# --- System Monitoring & Utilities (9) ---
+btop
+fastfetch
+procps
+lsof
+strace
+file
+which
+cronie
+man

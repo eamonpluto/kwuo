@@ -1,38 +1,27 @@
 # Tasks
 
-> v2.0 core milestones (#1–#11) are complete. Current active work tracks [SPEC.md](SPEC.md) — **Kwuo First-Class SFTP Client**.
+> Previous v2.0 core milestones (#1–#11, #16) and SFTP client (`v0.2.0`–`v0.3.6`) are complete.
+> Current active work tracks [SPEC.md](SPEC.md) — **Kwuo Top-100 Custom-Prefix APT Repository (GitHub Free Tier)**.
 
-## Completed (v2.0)
-| # | Task | Status |
-|---|---|---|
-| 1 | Gradle project, modules | Done |
-| 2 | PTY + Apache 2.0 emulator, raw terminal screen | Done |
-| 3 | MarkSplitter compiled and tested on fixture | Done |
-| 4 | Persistent TerminalSession blocks in Compose list | Done |
-| 5 | Custom-prefix aarch64 bootstrap (`bash`, `apt`, `pkg`) | Done |
-| 6 | Multi-line composer, ⌘/Ask toggle, quick keys row | Done |
-| 7 | Result menu, swipe reply, pins | Done |
-| 8 | Offline catalog + keyword search | Done |
-| 9 | Risk checker (`risk_cases.json` passes) | Done |
-| 10 | Full screen, long jobs, signal 9 help, hardware shortcuts | Done |
-| 11 | Bin, Room/FTS4 search, attach, storage, Markdown export | Done |
-| 16 | Smart match proxy (opt-in) | Done (Jev 98% vs KW 49%) |
+## Active — Top-100 APT Repo ([SPEC.md](SPEC.md))
 
-## Active — SFTP Client (SPEC.md)
 | # | Task | SPEC | Status | Done when |
 |---|---|---|---|---|
-| 18 | `:core-sftp` module + SSH/SFTP engine (`sshj`, Apache-2.0) | §2.1–2.2 | Done (`v0.2.0`) | Module compiles; unit tests pass in CI |
-| 19 | `SessionService` `SftpManager` + Room v1→v2 migration | §2.3, §4 | Done (`v0.2.0`) | Non-secret `sftp_connections` & `sftp_transfers` persisted; notification progress bar still open |
-| 20 | Multi-tab SFTP browser + Kwuo-native host-key & auth cards | §3.1–3.3 | Done (`v0.2.0`) | Breadcrumbs, sort/filter/dotfiles, multi-select, `chmod`, symlink badges, SHA256 host-key prompt, secret-safe auth |
-| 21 | SAF Upload/Download, Transfer Queue sheet & server-to-server | §3.5 | Done (`v0.2.0`) | SAF upload, Local download, pause/resume/cancel/retry, direct tab-to-tab transfer (`OpenDocumentTree` & `ASK` dialog still open) |
-| 22 | Built-in file viewer/editor + Chat/Term synergy | §3.4, §3.6 | Done (`v0.2.0`) | Editor with `mtime` conflict check, `Tail`, `Insert in Chat`, `Term here`, active `ssh` **Files** shortcut (line numbers/find still open) |
-| 23 | Security audit, `NOTICE`, & device verification | §4–§6 | Partial (`NOTICE` done) | Zero-secret test + live Android 8–16 device testing remaining |
+| 1 | Commit `bootstrap/packages.txt` (100 curated `aarch64` packages) | §3 | Ready | File is committed to `main` (already drafted locally) |
+| 2 | Audit `release-bootstrap.yml` & live `gh-pages` `apt/` layout and GPG secret names | §3, §4.3 | Open | Exact `pool/` path, `Release` fields, and secret names documented |
+| 3 | Add incremental build workflow (`apt-packages.yml`) with batch selector, live `Packages` skip check, and per-package failure logging | §4.1, §4.2, §4.4 | Open | `workflow_dispatch` supports all 12 batches + `publish-only` + `force_rebuild` |
+| 4 | Add `publish-repo` job with latest-version `.deb` deduplication, `InRelease`/`Release.gpg` signing, 950 MB size guard, and orphan force-push to `gh-pages` | §4.3 | Open | Publishes valid signed APT repo; prints top-20 largest `.deb`s & total MB; flat git history |
+| 5 | Run first light batch (`sys-utils` + `shells-ux`) and verify `apt update` + `pkg install` on device | §5 | Open | `ripgrep`, `fzf`, `bat`, `zsh` install cleanly inside Kwuo |
+| 6 | Run remaining medium batches (`files-archives`, `editors-text`, `networking`, `git-buildtools`, `data-crypto`, `langs-mid`) | §4.1 | Open | Failures logged/triaged; successful `.deb`s published |
+| 7 | Run isolated heavy jobs (`heavy-golang`, `heavy-bun`, `heavy-rust`, `heavy-clang`) within 950 MB Pages budget | §4.1, §4.3 | Open | Fits under 950 MB, or largest deferred toolchain(s) documented in `bootstrap/packages.txt` |
+| 8 | Update `README.md` to reflect actual published package count & migration guidance | §5 | Open | `README.md` accurately describes supported `pkg`/`apt` packages + `npm`/`pip` path for others |
 
-## Backlog (Release Readiness)
+## Backlog (Unchanged)
+
 | # | Task | Status | Notes |
 |---|---|---|---|
-| 12 | On-device soak testing (TUIs, signal 9, API 28 Route A, IMEs) | Open | Run on ≥2 physical devices |
-| 13 | Braille & Powerline font coverage + CI glyph check | Open | Subsetted Nerd Font fallback + `NOTICE` |
-| 14 | Power-user customization (extra keys JSON, fonts, shell defaults) | Open | Persist in `KwuoPrefs` with reset |
-| 15 | Accessibility & diagnostics sheet | Open | TalkBack, `48dp` targets, `FLAG_SECURE` |
-| 17 | Signed public releases & distribution | Open (human-owned) | Keystore, licence, dev verification |
+| B1 | On-device SFTP & TUI soak testing (ed25519/ECDSA/RSA, signal 9, IMEs) | Open | Run on ≥2 physical devices |
+| B2 | Braille & Powerline font coverage + CI glyph check | Open | Subsetted Nerd Font fallback + `NOTICE` |
+| B3 | Power-user customization (extra keys JSON, fonts, shell defaults) | Open | Persist in `KwuoPrefs` with reset |
+| B4 | Accessibility & diagnostics sheet | Open | TalkBack, `48dp` targets, `FLAG_SECURE` |
+| B5 | Signed public releases & distribution | Open (human-owned) | Keystore, licence, dev verification |

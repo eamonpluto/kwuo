@@ -1,164 +1,118 @@
-# Kwuo Spec — First-Class SFTP Client
+# SPEC — Kwuo Top-100 Custom-Prefix APT Repository (GitHub Free Tier)
 
-> Supersedes the previous v3.0 draft. Kwuo's core terminal-as-chat architecture (`SessionService`, persistent Apache 2.0 `TerminalSession`, `MarkSplitter`/`BlockAssembler`, Room/FTS4, multi-tab Chat + `FullScreenTerminal`) is shipped and stable. This spec defines Kwuo's **free, native, no-compromise SFTP client** designed around Kwuo's SSH-first workflow.
-
----
-
-## 1. Goals & Product Positioning
-
-1. **Free & complete — no paywalls.** Browsing, uploading, downloading, editing, permissions, and server-to-server transfers ship free under Apache-2.0.
-2. **Built for Kwuo's SSH workflow.** One tap from an active `ssh user@host` session (e.g. `Shell 1`) opens SFTP straight into that server—reusing `~/.ssh/config`, `~/.ssh/known_hosts`, and the user's keys.
-3. **Better than a bolted-on file manager.** Pair Kwuo's Chat + Term experience with a fast, multi-tab SFTP browser, reliable background transfer queue, inline file editor, and direct server-to-server streaming.
-4. **Hard rules (`AGENTS.md`).**
-   - Nothing runs or transfers without explicit user action.
-   - Never store, log, cache, or export hidden/secret input (passwords, key passphrases, 2FA/OTP codes).
-   - Shell-quote every remote path inserted into Chat or Term (POSIX single-quote escaping).
-   - Strict host-key verification by default—never auto-accept unknown or changed keys.
-   - Permissive licenses only (Apache-2.0 / MIT / BSD); document all new libraries in `NOTICE`.
+> **Status:** Ready for implementation (handoff spec).
+> **Owner:** Public GitHub repo `eamonpluto/kwuo` (100% GitHub free tier).
+> **Single source of truth:** [`bootstrap/packages.txt`](bootstrap/packages.txt) (100 `aarch64` Termux package names: 23 already built + 77 new).
 
 ---
 
-## 2. Architecture
+## 1. Goal
 
-### 2.1 New Module: `:core-sftp` (pure Kotlin/JVM)
-Keep SFTP protocol, connection pooling, SSH config parsing, and transfer queue logic out of `:app` so it can be unit-tested fast in CI without an emulator.
+Expand Kwuo's custom-prefix APT repository (`https://eamonpluto.github.io/kwuo/apt/`) from **23** to **100** curated CLI packages so migrating Termux users can install the tools they actually use via `pkg install <name>` / `apt install <name>`.
 
-```
-:core-sftp
-  ├── model/       RemoteEntry, ConnectionProfile, HostKeyPrompt, TransferTask, TransferState
-  ├── config/      SshConfigParser (~/.ssh/config), KnownHostsStore (~/.ssh/known_hosts),
-  │                SshCommandParser (extracts user/host/port/-i/-J from active `ssh ...`)
-  ├── client/      SftpClient interface + SftpClientFactory
-  │                (list, stat, lstat, readStream, writeStream, resume, mkdir, rename,
-  │                 copy, delete, chmod, symlink, readlink, realpath)
-  ├── transfer/    TransferQueue (concurrency cap, chunked streaming, pause/resume/cancel,
-  │                retry with backoff, server-to-server relay pipe, conflict policy)
-  └── util/        ShellQuote (POSIX-safe quoting), PathUtils, HumanSize
-```
-
-### 2.2 Transport Engine Choice
-- **Primary engine (in-process):** **Apache MINA SSHD (`sshd-sftp`)** or **SSHJ (`com.hierynomus:sshj`)** — both Apache-2.0.
-  - Gives structured `readdir`/`stat`/byte-range streaming, real progress callbacks, mid-file resume, direct SAF `InputStream`/`OutputStream` piping (no temp file duplication), and server-to-server streaming.
-  - **Spike gate (before full UI work):** Verify `minSdk = 24` compatibility, APK size impact, R8/ProGuard rules, Ed25519 + ECDSA + RSA + `curve25519-sha256` support, and keyboard-interactive / passphrase auth on a real Android device.
-- **Why not scrape bootstrap `sftp`?** Subprocess scraping breaks on banners, locales, special filenames, lacks reliable byte progress/resume, and forces temp copies for Android `content://` URIs.
-- **Future optional bridge:** Reuse bootstrap `ssh` for exotic `ProxyCommand` directives that an in-process JVM client cannot execute directly.
-
-### 2.3 Integration with Existing Kwuo Modules
-- **`SessionService` (foreground service):** Owns active `SftpConnectionPool` and `TransferQueue` alongside `SessionRuntime`. Uses the existing foreground notification + wake lock so large transfers survive screen-off and app switching.
-- **Room (`KwuoDatabase`):** Persist **non-secret** metadata only:
-  - `sftp_connections` (id, label, host, port, username, authType, keyPath, initialPath, lastUsedAtMs) — **never** passwords, passphrases, or OTPs.
-  - `sftp_transfers` (id, direction, sourceLabel, sourcePath, destLabel, destPath, totalBytes, transferredBytes, state, error, updatedAtMs) — powers queue recovery/history.
-  - Add proper Room `Migration` from v1 → v2 (do not wipe user chat history).
-- **Android Keystore (`EncryptedSharedPreferences` or direct Keystore AEAD):** Optional, user-controlled vault **only** if a user explicitly opts to remember a connection credential. Off by default; never backed up (`allowBackup="false"`).
-- **SAF (`ActivityResultContracts.OpenMultipleDocuments` / `OpenDocumentTree`):** Stream uploads directly from `ContentResolver.openInputStream(uri)` and downloads directly into the chosen folder via `DocumentFile` / `openOutputStream(uri)`.
+**Important user model:** Users do **not** download all 100 packages on install. They download the Kwuo APK + the starter bootstrap (base shell, `apt`/`pkg`, core utils), and only fetch individual `.deb` files when they explicitly run `pkg install <name>`.
 
 ---
 
-## 3. Seamless Kwuo UX & Design
+## 2. Hard Constraints (GitHub Free Tier)
 
-Match Kwuo's existing **Chat (light/themed cards)** and **Term (full-screen dark)** design language:
-
-### 3.1 Entry Points
-1. **Active SSH session shortcut (hero flow):** When `SessionRuntime.runningCommand` matches `ssh ...`, `SshCommandParser` extracts `user`, `host`, `-p port`, `-i key`, and `-J jump` (without running anything). A **`Files`** button appears in the running-command banner / tab bar—one tap opens SFTP directly to that host.
-2. **Header action:** Add **`Files`** entry alongside `Term`, `Search`, `Bin`, `Settings` (or inside a compact overflow menu on narrow screens so header touch targets stay ≥ `48dp`).
-3. **Saved / Recent connections & `$HOME`:** Connection drawer listing `~/.ssh/config` hosts, recent SSH hosts from session history, saved profiles, and a **Local (`$HOME` / SAF)** tab.
-
-### 3.2 Multi-Tab SFTP Browser
-- **Tab strip** matching Kwuo's `Shell 1` tabs (`prod-api`, `staging`, `Local`, `+`). Each tab keeps its own path, scroll position, selection, and connection state.
-- **Top bar:** Back/Up, tappable breadcrumb path segments, refresh, view/sort menu (Name, Size, Modified, Type; Folders first; Show dotfiles), inline filter/search box.
-- **Row layout:** File/folder/symlink icon (with target indicator for symlinks), filename, POSIX mode (`-rw-r--r--` / `drwxr-xr-x`), human-readable size, modified timestamp, and selection checkbox/ripple.
-- **Multi-select contextual bar (no clutter):**
-  - **Download** (to picked SAF folder or `Downloads/Kwuo`)
-  - **Upload** (multi-file SAF picker, folder upload, or pick from `$HOME`)
-  - **Transfer to…** (send directly to another open SFTP tab — server-to-server)
-  - **Copy / Move** (within the same host or across tabs)
-  - **Rename** / **Duplicate**
-  - **Copy path** (raw path) & **Insert in Chat** (shell-quoted into active session composer)
-  - **Permissions (`chmod`)** (owner/group/other checkboxes + octal input, optional recursive for folders)
-  - **New folder / New file**
-  - **Delete** (guarded by a warm-beige confirmation card matching Kwuo's prompt cards)
-
-### 3.3 Kwuo-Native Host Key & Auth Cards
-Reuse Kwuo's existing visual pattern for interactive SSH prompts:
-- **Unknown host key:** Warm confirmation card showing host, algorithm (`ED25519`/`ECDSA`/`RSA`), SHA256 fingerprint, and clear **`Trust & Connect`** / **`Cancel`** buttons. Writes to `~/.ssh/known_hosts` only on explicit trust.
-- **Changed host key:** High-visibility red warning card showing expected vs. received fingerprint. Connection blocked by default; never silently overwritten.
-- **Password / Key passphrase / 2FA prompt:** Masked input field (`PasswordVisualTransformation` + `KeyboardType.Password` + disabled IME suggestions/personalized learning). Cleared from memory immediately after auth attempt. Never persisted or logged.
-
-### 3.4 Built-In File Viewer & Quick Editor
-- Tap any reasonably sized text file (e.g. `nginx.conf`, `.env`, `docker-compose.yml`, logs) to open it in-app.
-- Features: monospace font (reusing Kwuo's bundled font), line numbers, word-wrap toggle, find-in-file, dirty-state indicator, **Save** with `mtime` conflict check (warns if the file changed on the server while editing), and **`Open larger file externally`** fallback.
-- For logs, a one-tap **`Tail in Term`** action sends `tail -f 'quoted-path'` into the linked SSH session (user-triggered).
-- Binary/image files show metadata preview (size, MIME guess, permissions) with **Download** / **Share via temp cache** (auto-cleaned).
-- Respects `FLAG_SECURE` when enabled.
-
-### 3.5 Resilient Transfer Queue Sheet
-Accessible from a floating/toolbar progress pill whenever transfers are active or recent:
-- Shows direction icon (`↑` upload, `↓` download, `⇄` server-to-server), filename, progress bar, speed (`MB/s`), ETA, and transferred/total bytes.
-- Controls: **Pause**, **Resume** (using byte-offset resume where supported), **Cancel**, **Retry**, **Clear finished**.
-- **Conflict resolution:** Prompt once with `Overwrite`, `Skip`, `Keep both (rename)`, plus optional `Apply to remaining`.
-- **Optional Chat receipt:** When a transfer initiated from an SSH tab finishes, show a subtle status note in the session (e.g., `Uploaded app.jar → /var/www/app.jar (12.4 MB)`) with `Copy path` / `Open in Term` actions.
-
-### 3.6 Terminal & Chat Synergy
-- **`Open Term here`:** From any remote directory, sends `cd 'quoted-path'` into the linked SSH session tab (only when user taps).
-- **`Insert path`:** Multi-select files → insert shell-quoted paths directly into the Chat composer.
-- **Drag-free simplicity:** From any `Local` or SAF file, `Upload to <active-ssh-host>` in two taps.
-- **Zero interference with live TUIs:** SFTP runs on its own SSH transport channel/connection so browsing files never corrupts an active `vim`, `tmux`, or OpenCode session in `FullScreenTerminal`.
+| Constraint | Limit | Required Mitigation |
+|---|---|---|
+| GitHub Pages repo size | ~1 GB soft limit | Keep **only the latest version** of each `.deb`. Fail/warn in CI if `apt/` exceeds **900 MB**. |
+| GitHub Pages git history | Bloats on binary updates | **Squash / force-push** `gh-pages` (single orphan commit per publish) so old `.deb`s never accumulate in git history. |
+| GitHub Pages bandwidth | ~100 GB/month soft limit | Expected ~20–40 MB per typical user install → ~2,500–5,000 installs/month. No change needed. |
+| GitHub Actions minutes | Free & unlimited (public repo) | Standard `ubuntu-latest` runners only. No paid/larger runners. |
+| GitHub Actions job limits | 6 hours max, ~14 GB free disk | Split builds into **small batches**. Isolate heavy toolchains (`clang`, `rust`, `golang`, `bun`) into their own jobs. |
+| Secrets | No secrets in repo | Keep APT GPG private key exclusively in GitHub Actions secrets. Public key stays at [`bootstrap/kwuo-repo.gpg`](bootstrap/kwuo-repo.gpg). |
+| Custom prefix | `dev.kwuo.app` (not `com.termux`) | Every `.deb` MUST be compiled for Kwuo's custom prefix via `termux-packages` `build-package.sh`. Do NOT copy upstream `com.termux` `.deb`s. |
 
 ---
 
-## 4. Security & Reliability Requirements
+## 3. Existing Repo State
 
-| Area | Requirement |
+| Path / Resource | Purpose |
 |---|---|
-| Host keys | Enforce `~/.ssh/known_hosts`; SHA256 fingerprint confirmation card on first connect; hard block on key mismatch. |
-| Secrets | Passwords, passphrases, and OTPs live only in transient char arrays/buffers, cleared after auth; never written to Room, FTS4, logs, or exports. |
-| Path handling | Strict POSIX single-quote escaping (`ShellQuote`) for every path passed to Chat/Term; reject/sanitize path traversal on local download destinations. |
-| Permissions | No `MANAGE_EXTERNAL_STORAGE` required; use SAF (`OpenDocumentTree` / `OpenMultipleDocuments`) + app-private `$HOME`. |
-| Backgrounding | Run transfers inside `SessionService` foreground service with clear notification progress and cancel action. |
-| Concurrency | Default 2 concurrent file transfers per host (configurable 1–4); keep directory listing snappy on a dedicated control/SFTP channel. |
-| Symlinks | Use `lstat` vs. `stat` so broken symlinks never crash listings; clearly distinguish symlink delete (unlinks link, not target). |
-| Error UX | Actionable messages for `EACCES` (permission denied), `ENOSPC` (disk full), auth failure, host-key mismatch, timeout, and dropped connection (with one-tap **Reconnect**). |
-| Accessibility | Minimum `48dp` touch targets, TalkBack `contentDescription` on all icon buttons/row states, WCAG-safe contrast across Light/Dark/Midnight/AMOLED themes. |
+| `bootstrap/packages.txt` | Curated top-100 CLI package list (23 existing + 77 new, grouped with `#` comments). |
+| `bootstrap/kwuo-repo.gpg` | Public GPG key trusted by Kwuo's `apt`. |
+| `.github/workflows/bootstrap.yml` | Current custom-prefix build workflow (`PKGS=(...)` arrays, `APT_REPO_URL: https://eamonpluto.github.io/kwuo/apt/`). |
+| `.github/workflows/release-bootstrap.yml` | Existing bootstrap release/publish workflow. Inspect it before editing so signing secret names and `gh-pages` layout match exactly. |
+| `https://eamonpluto.github.io/kwuo/apt/` | Live APT repository served from GitHub Pages (`gh-pages`). |
+
+### Already Built (23 packages)
+`bash`, `coreutils`, `termux-keyring`, `termux-tools`, `apt`, `dash`, `findutils`, `grep`, `sed`, `gawk`, `tar`, `gzip`, `xz-utils`, `curl`, `openssh`, `git`, `tmux`, `python`, `nano`, `vim`, `nodejs-lts`, `htop`, `jq`
 
 ---
 
-## 5. Phased Implementation Plan
+## 4. Target Architecture
 
-### Phase 1 — Transport Spike & `:core-sftp` Foundation
-- [ ] Add `:core-sftp` module to `settings.gradle.kts`.
-- [ ] Evaluate and select Apache-2.0 SSH/SFTP library (`sshd-sftp` vs. `sshj`) on `minSdk = 24`, Ed25519/RSA/ECDSA, R8, and APK size; update `NOTICE`.
-- [ ] Implement `SshCommandParser`, `SshConfigParser`, `KnownHostsStore`, and `ShellQuote` with JVM unit tests.
-- [ ] Implement `SftpClient` interface + real-server integration test (list, stat, upload, download, resume, rename, chmod, delete, symlink).
+### 4.1 Batch Plan (stay well under 6h & 14 GB disk per job)
 
-### Phase 2 — MVP Browser + Upload/Download (Free & Usable)
-- [ ] Add `Files` entry point in Kwuo header + one-tap **`Files`** shortcut on active `ssh ...` sessions.
-- [ ] Implement `SftpConnectionPool` inside `SessionService`.
-- [ ] Build Compose multi-tab SFTP browser: breadcrumb nav, sort/filter/dotfiles, pull-to-refresh, symlink badges, POSIX permissions.
-- [ ] Wire Kwuo-native host-key confirmation card and secret-safe auth dialog.
-- [ ] Implement single & multi-file **Download** and **Upload** via SAF + `$HOME` picker, with `SessionService` notification progress.
+Group the 77 new packages from `bootstrap/packages.txt` into independent batches so any failed batch or package can be retried cleanly without redoing the rest:
 
-### Phase 3 — Power Features & Polish
-- [ ] Multi-select action bar: Copy, Move, Rename, Duplicate, Delete confirmation, `chmod` editor, New folder/file, Copy path, Insert path in Chat, Open Term here.
-- [ ] Resilient `TransferQueue` sheet with pause/resume (byte offset), retry, conflict dialog, speed/ETA.
-- [ ] Direct **server-to-server streaming** between two open SFTP tabs.
-- [ ] Built-in text viewer/editor with line numbers, find, save with `mtime` conflict check, and `Tail in Term`.
-- [ ] Room v1 → v2 migration for `sftp_connections` and `sftp_transfers` (non-secret metadata only).
+| Batch | Packages | Expected Build Weight |
+|---|---|---|
+| `shells-ux` | `zsh`, `fish`, `starship`, `fzf`, `zoxide`, `bat`, `eza`, `fd`, `ripgrep` | Light–medium |
+| `files-archives` | `unzip`, `zip`, `p7zip`, `zstd`, `bzip2`, `rsync`, `tree`, `ncdu`, `duf`, `mc`, `yazi` | Light–medium |
+| `editors-text` | `neovim`, `micro`, `less`, `diffutils`, `patch`, `yq`, `dos2unix` | Light–medium |
+| `networking` | `wget`, `aria2`, `dnsutils`, `nmap`, `netcat-openbsd`, `socat`, `traceroute`, `mtr`, `iproute2`, `iperf3`, `httpie`, `sshpass`, `mosh`, `rclone` | Medium |
+| `git-buildtools` | `gh`, `lazygit`, `git-delta`, `make`, `cmake`, `ninja`, `pkg-config`, `autoconf`, `automake`, `libtool`, `gdb` | Medium |
+| `data-crypto` | `sqlite`, `gnupg`, `openssl-tool`, `age`, `pass`, `qrencode`, `exiftool` | Light–medium |
+| `sys-utils` | `btop`, `fastfetch`, `procps`, `lsof`, `strace`, `file`, `which`, `cronie`, `man` | Light |
+| `langs-mid` | `ruby`, `perl`, `php`, `lua54`, `uv` | Medium–heavy |
+| `heavy-golang` | `golang` | Heavy (isolated job) |
+| `heavy-bun` | `bun` | Heavy (isolated job) |
+| `heavy-rust` | `rust` | Very heavy (isolated job) |
+| `heavy-clang` | `clang` | Very heavy (isolated job; biggest `.deb` + `libllvm`) |
 
-### Phase 4 — Hardening & Ship
-- [ ] Device testing across Android 8–16: OpenSSH servers, Daytona/cloud SSH hosts, large files (>1 GB), flaky mobile networks, screen-off transfers, weird filenames (spaces, Unicode, quotes, newlines).
-- [ ] Secret-leak audit (unit test asserting auth inputs never hit Room, logs, or exports).
-- [ ] TalkBack & contrast pass across all 4 Kwuo themes.
-- [ ] Update `README.md`, screenshots, and release notes highlighting **free built-in SFTP**.
+> **Note:** If `clang` + `rust` push the total `apt/` directory past **900 MB**, defer the largest optional toolchain(s) and keep the rest under the 1 GB GitHub Pages limit. Document whichever packages are deferred in `bootstrap/packages.txt` (commented out with reason).
+
+### 4.2 Incremental Build Logic
+
+Each build job MUST:
+1. Read its assigned package list (or filter `bootstrap/packages.txt`, ignoring blank lines and `#` comments).
+2. Download the **current live `Packages` index** from `https://eamonpluto.github.io/kwuo/apt/` (or from the existing `gh-pages` branch checkout) and parse already-present `Package:` names.
+3. **Skip** any package already published in the live repo unless `force_rebuild: true` is passed via `workflow_dispatch`.
+4. Pre-seed `termux-packages/output/` with existing `.deb`s from the live repo so dependency resolution doesn't needlessly recompile already-built dependencies.
+5. Build each missing package with:
+   ```bash
+   ./build-package.sh -I -a aarch64 "${pkg}"
+   ```
+   Wrap each package build with error handling so a single failure is recorded to `build-failures.txt` (uploaded as a job artifact) and does **not** abort the remaining packages in the batch.
+6. Upload all newly built `.deb`s (and any newly built dependency `.deb`s) as a workflow artifact named `kwuo-debs-<batch>`.
+
+### 4.3 Publishing to `gh-pages` (Latest Version Only + Flat Git History)
+
+A single `publish-repo` job (runs after build jobs finish, `if: always()` so successful batches still publish):
+1. Checks out the existing `gh-pages` branch (or downloads existing `apt/` directory).
+2. Copies all new `.deb` files from the batch artifacts into `apt/pool/` (or whatever exact directory layout `release-bootstrap.yml` already uses — **preserve existing layout**).
+3. **Deduplicates by package name:** for each `Package`, keep **only the single highest/latest version** `.deb` and delete older versions.
+4. Regenerates APT metadata:
+   - `dpkg-scanpackages` → `Packages` and `Packages.gz`
+   - `Release` (with MD5/SHA1/SHA256 checksums, `Origin`, `Label`, `Architectures: aarch64`, `Date`)
+   - GPG-sign `InRelease` and `Release.gpg` using the existing repository signing secret.
+5. **Size budget guard:** computes `du -sm apt/`.
+   - Prints total size and top 20 largest `.deb` files in the GitHub Actions job summary.
+   - Emits a warning if > **800 MB**.
+   - Fails the publish step before pushing if > **950 MB** (prevents breaking GitHub Pages).
+6. **Flat git history:** creates a clean orphan commit containing the updated `gh-pages` contents (preserving non-`apt/` files if any exist on `gh-pages`) and force-pushes to `gh-pages` so git history never accumulates old binary `.deb`s.
+
+### 4.4 Triggering
+
+Support `workflow_dispatch` with:
+- `batch`: `all-light` | `shells-ux` | `files-archives` | `editors-text` | `networking` | `git-buildtools` | `data-crypto` | `sys-utils` | `langs-mid` | `heavy-golang` | `heavy-bun` | `heavy-rust` | `heavy-clang` | `publish-only`
+- `force_rebuild`: boolean (default `false`)
+
+Do **not** enable a daily cron schedule until all 100 packages are cleanly building once.
 
 ---
 
-## 6. Acceptance Criteria (Done When)
+## 5. Verification Checklist
 
-- [ ] One tap from an active `ssh user@host` session opens SFTP on that host without re-entering host/user/port/key.
-- [ ] Unknown and changed host keys show clear SHA256 fingerprint cards and never silently connect.
-- [ ] Multi-file upload/download via SAF works cleanly on large files with screen off and live notification progress, with pause/resume/cancel.
-- [ ] Server-to-server transfer streams directly between two open SFTP tabs without duplicating the full file on phone storage.
-- [ ] Editing and saving a remote text file warns if modified concurrently on the server.
-- [ ] `Insert path in Chat` and `Open Term here` properly shell-quote filenames containing spaces, quotes, `$`, or Unicode.
-- [ ] Automated tests confirm zero secrets are persisted or logged.
-- [ ] All SFTP features ship free under Apache-2.0 with updated `NOTICE`.
+1. **Workflow syntax & dry run:** Validate YAML and run a small batch first (e.g., `sys-utils` or `shells-ux`).
+2. **APT index integrity:** Verify `curl -fsSL https://eamonpluto.github.io/kwuo/apt/.../InRelease` downloads and passes `gpg --verify` against `bootstrap/kwuo-repo.gpg`.
+3. **Size budget:** Confirm total `apt/` size is **< 950 MB** (ideally **< 850 MB**) and `gh-pages` has a single/flat commit history.
+4. **On-device smoke test (inside Kwuo):**
+   - `apt update` succeeds with zero GPG or prefix errors.
+   - `pkg install ripgrep fzf bat zsh gh` installs and runs cleanly.
+   - Check at least one heavy package if included (e.g., `pkg install neovim` or `pkg install golang`).
+5. **README update:** Once live, update `README.md` to accurately mention the curated 100-package APT repo (and note that standalone Node/Python/binary CLIs like `opencode` can be installed via `npm`/`pip`/release binaries).
