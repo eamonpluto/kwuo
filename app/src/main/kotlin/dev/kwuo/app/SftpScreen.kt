@@ -163,7 +163,7 @@ fun SftpScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -174,7 +174,7 @@ fun SftpScreen(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(30.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                             .clickable { onClose() },
@@ -183,12 +183,12 @@ fun SftpScreen(
                             painter = androidx.compose.ui.res.painterResource(R.drawable.ic_header_back),
                             contentDescription = "Back to chat",
                             colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(MaterialTheme.colorScheme.onSurfaceVariant),
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                     Text(
                         text = "Files · SFTP",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -199,7 +199,7 @@ fun SftpScreen(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(30.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                             .clickable { showTransfersDialog = true },
@@ -208,7 +208,7 @@ fun SftpScreen(
                             painter = androidx.compose.ui.res.painterResource(R.drawable.ic_header_queue),
                             contentDescription = if (activeTransferCount > 0) "Transfer queue ($activeTransferCount active)" else "Transfer queue",
                             colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(MaterialTheme.colorScheme.onSurfaceVariant),
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(17.dp),
                         )
                         if (activeTransferCount > 0) {
                             Box(
@@ -306,37 +306,39 @@ fun SftpScreen(
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 10.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedButton(
+                SftpActionIconButton(
+                    iconRes = R.drawable.ic_action_upload,
+                    contentDescription = "Upload file",
+                    enabled = activeTab.isConnected,
                     onClick = { uploadPicker.launch(arrayOf("*/*")) },
+                )
+                SftpActionIconButton(
+                    iconRes = R.drawable.ic_action_folder_add,
+                    contentDescription = "New folder",
                     enabled = activeTab.isConnected,
-                    shape = RoundedCornerShape(8.dp),
-                ) { Text("Upload", fontSize = 12.sp) }
-
-                OutlinedButton(
                     onClick = { showNewFolderDialog = true },
+                )
+                SftpActionIconButton(
+                    iconRes = R.drawable.ic_action_file_add,
+                    contentDescription = "New file",
                     enabled = activeTab.isConnected,
-                    shape = RoundedCornerShape(8.dp),
-                ) { Text("+ Folder", fontSize = 12.sp) }
-
-                OutlinedButton(
                     onClick = { showNewFileDialog = true },
-                    enabled = activeTab.isConnected,
-                    shape = RoundedCornerShape(8.dp),
-                ) { Text("+ File", fontSize = 12.sp) }
-
-                OutlinedButton(
+                )
+                SftpActionIconButton(
+                    iconRes = R.drawable.ic_action_eye,
+                    contentDescription = if (activeTab.showHidden) "Hide dotfiles" else "Show dotfiles",
+                    active = activeTab.showHidden,
                     onClick = { manager.toggleShowHidden(activeTab.id) },
-                    shape = RoundedCornerShape(8.dp),
-                ) { Text(if (activeTab.showHidden) "Hide .*" else "Show .*", fontSize = 12.sp) }
-
+                )
                 Box {
-                    OutlinedButton(
+                    SftpActionIconButton(
+                        iconRes = R.drawable.ic_action_sort,
+                        contentDescription = "Sort: ${activeTab.sortField.name.lowercase()}",
                         onClick = { showSortMenu = true },
-                        shape = RoundedCornerShape(8.dp),
-                    ) { Text("Sort: ${activeTab.sortField.name.lowercase()}", fontSize = 12.sp) }
+                    )
                     DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                         SftpSortField.entries.forEach { field ->
                             DropdownMenuItem(
@@ -349,30 +351,69 @@ fun SftpScreen(
                         }
                     }
                 }
-
-                OutlinedButton(
+                SftpActionIconButton(
+                    iconRes = R.drawable.ic_action_refresh,
+                    contentDescription = "Refresh",
                     onClick = { manager.refreshTab(activeTab.id) },
-                    shape = RoundedCornerShape(8.dp),
-                ) { Text("Refresh", fontSize = 12.sp) }
-
+                )
                 if (!activeTab.isLocal && activeTab.isConnected) {
-                    OutlinedButton(
+                    SftpActionIconButton(
+                        iconRes = R.drawable.ic_header_term,
+                        contentDescription = "Open terminal here",
                         onClick = { onOpenTermCommand("cd ${ShellQuote.quote(activeTab.currentPath)}") },
-                        shape = RoundedCornerShape(8.dp),
-                    ) { Text("Term here", fontSize = 12.sp) }
+                    )
                 }
             }
 
-            // Filter input
-            OutlinedTextField(
-                value = activeTab.filterQuery,
-                onValueChange = { manager.setFilter(activeTab.id, it) },
-                placeholder = { Text("Filter files in this folder…", fontSize = 13.sp) },
-                singleLine = true,
+            // Modern soft filter bar
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 4.dp),
-            )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                ) {
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(R.drawable.ic_header_search),
+                        contentDescription = null,
+                        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(MaterialTheme.colorScheme.onSurfaceVariant),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (activeTab.filterQuery.isEmpty()) {
+                            Text(
+                                text = "Filter files in this folder…",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            )
+                        }
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = activeTab.filterQuery,
+                            onValueChange = { manager.setFilter(activeTab.id, it) },
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 13.sp,
+                            ),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (activeTab.filterQuery.isNotEmpty()) {
+                        Text(
+                            text = "×",
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable { manager.setFilter(activeTab.id, "") },
+                        )
+                    }
+                }
+            }
 
             // Multi-select action bar
             val selectedEntries = activeTab.entries.filter { it.path in activeTab.selectedPaths }
@@ -875,11 +916,31 @@ private fun SftpEntryRow(
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(
-            checked = isSelected,
-            onCheckedChange = { onToggleSelect() },
-            modifier = Modifier.size(36.dp),
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onToggleSelect),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(5.dp),
+                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.size(18.dp),
+            ) {
+                if (isSelected) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "✓",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    }
+                }
+            }
+        }
         Spacer(Modifier.width(6.dp))
         Text(
             text = when {
@@ -1464,4 +1525,38 @@ private fun SimpleInputDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+@Composable
+private fun SftpActionIconButton(
+    @androidx.annotation.DrawableRes iconRes: Int,
+    contentDescription: String,
+    enabled: Boolean = true,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val tint = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+        active -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val bg = when {
+        active -> MaterialTheme.colorScheme.surfaceVariant
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .clickable(enabled = enabled, onClick = onClick),
+    ) {
+        androidx.compose.foundation.Image(
+            painter = androidx.compose.ui.res.painterResource(iconRes),
+            contentDescription = contentDescription,
+            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(tint),
+            modifier = Modifier.size(18.dp),
+        )
+    }
 }
