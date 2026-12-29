@@ -14,8 +14,8 @@ android {
         applicationId = "dev.kwuo.app"
         minSdk = 24
         targetSdk = 28 // SPEC §4.2 Route A: allows exec() of downloaded binaries outside Google Play
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     signingConfigs {
