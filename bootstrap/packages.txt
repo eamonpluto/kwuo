@@ -86,12 +86,12 @@ pkg-config
 autoconf
 automake
 libtool
-clang
+# clang  # deferred: failed in isolated CI build (heavy-clang)
 gdb
 
 # --- Languages, Runtimes & Package Managers (8) ---
 golang
-rust
+# rust  # deferred: timed out at 5h40m in isolated CI build (heavy-rust)
 ruby
 perl
 php
@@ -110,7 +110,7 @@ exiftool
 
 # --- System Monitoring & Utilities (9) ---
 btop
-fastfetch
+# fastfetch  # deferred: failed after 5h+ and pulled ~244 MB transitive deps (heavy-fastfetch)
 procps
 lsof
 strace
