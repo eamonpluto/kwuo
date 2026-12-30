@@ -1,0 +1,4 @@
+repository: https://github.com/termux/termux-packages.git
+commit: 4b0dce889cf91f61930f05c79745c42c9900eabe
+workflow_run: https://github.com/eamonpluto/kwuo/actions/runs/51643200733
+gpg_fingerprint: 147978DE66806E3FF0531DE3A5F421AD0821EA2A

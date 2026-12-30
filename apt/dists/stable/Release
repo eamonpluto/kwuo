@@ -1,0 +1,20 @@
+Architectures: aarch64
+Codename: stable
+Components: main
+Date: Wed, 30 Dec 2026 20:50:03 +0000
+Description: Kwuo custom-prefix apt repository (dev.kwuo.app)
+Label: Kwuo
+Origin: Kwuo
+Suite: stable
+MD5Sum:
+ ad4d38c6a9ab1d33afc9dedd595b45ea           265771 main/binary-aarch64/Packages
+ a58e388d620a73d271e85a34833e4b9c            88362 main/binary-aarch64/Packages.gz
+SHA1:
+ 0c1586b9f4e1e2590332999654caca2c98f5a1b8           265771 main/binary-aarch64/Packages
+ b77fadeb367413d0950172b2c04a790f3e451f0a            88362 main/binary-aarch64/Packages.gz
+SHA256:
+ e9affd956fbc1c173239d694040e946d48ea0ba5c35c595d492c523a2c83cfd0           265771 main/binary-aarch64/Packages
+ 99a7a7a4323d06445e818a1e023ca34026564fadb40ea22d578cac3c29e8d408            88362 main/binary-aarch64/Packages.gz
+SHA512:
+ 51a777f3bc88cb0f1b1c31dd71b073d28f58029a9d20fdceffd0ed2e2b12f0175320c7d6469d86d575339ef610acebc5bc17e9970fb2f98f0b7fd07366ecf7cb           265771 main/binary-aarch64/Packages
+ 9a75469d1d3213a031a629d2b977c3ad70ad9c475bd8507c19cab36caa0798e31a3a6403899f37ae3ef02d67d8fdeb697aac68e4a1f25c1a7e99ed9a592d3e11            88362 main/binary-aarch64/Packages.gz
