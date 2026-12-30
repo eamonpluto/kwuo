@@ -22,6 +22,7 @@ on:
           - heavy-bun
           - heavy-rust
           - heavy-clang
+          - heavy-fastfetch
           - publish-only
       force_rebuild:
         description: "Rebuild packages even if already present in live APT index"
@@ -116,12 +117,13 @@ jobs:
                   "pkg-config", "autoconf", "automake", "libtool", "gdb",
               ],
               "data-crypto": ["sqlite", "gnupg", "openssl-tool", "age", "pass", "qrencode", "exiftool"],
-              "sys-utils": ["btop", "fastfetch", "procps", "lsof", "strace", "file", "which", "cronie", "man"],
+              "sys-utils": ["btop", "procps", "lsof", "strace", "file", "which", "cronie", "man"],
               "langs-mid": ["ruby", "perl", "php", "lua54", "uv"],
               "heavy-golang": ["golang"],
               "heavy-bun": ["bun"],
               "heavy-rust": ["rust"],
               "heavy-clang": ["clang"],
+              "heavy-fastfetch": ["fastfetch"],
           }
 
           assigned = BATCHES[batch]
