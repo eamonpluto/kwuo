@@ -226,10 +226,20 @@ jobs:
 
       - name: Upload built .deb artifact
         if: always() && steps.pkgs.outputs.count != '0'
+        run: |
+          if ls out/debs/*.deb >/dev/null 2>&1; then
+            tar -czf "out/kwuo-debs-${{ matrix.batch }}.tar.gz" -C out/debs .
+            ls -lh "out/kwuo-debs-${{ matrix.batch }}.tar.gz"
+          else
+            echo "No newly built .deb files to archive."
+          fi
+
+      - name: Upload built .deb tarball
+        if: always() && steps.pkgs.outputs.count != '0'
         uses: actions/upload-artifact@v4
         with:
           name: kwuo-debs-${{ matrix.batch }}
-          path: out/debs/*.deb
+          path: out/kwuo-debs-${{ matrix.batch }}.tar.gz
           if-no-files-found: warn
           retention-days: 7
 
@@ -280,6 +290,11 @@ jobs:
           mkdir -p "$POOL" "$BIN_DIR"
 
           if [ -d incoming-debs ]; then
+            for tgz in incoming-debs/*.tar.gz; do
+              [ -f "$tgz" ] || continue
+              echo "Extracting ${tgz}"
+              tar -xzf "$tgz" -C incoming-debs
+            done
             COUNT=$(find incoming-debs -name '*.deb' | wc -l)
             echo "Copying ${COUNT} incoming .deb file(s) into ${POOL}"
             find incoming-debs -name '*.deb' -exec cp -f {} "$POOL/" \;
